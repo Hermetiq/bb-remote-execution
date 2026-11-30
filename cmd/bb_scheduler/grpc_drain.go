@@ -4,6 +4,8 @@ import (
 	"context"
 	"sync"
 
+	"github.com/buildbarn/bb-storage/pkg/util"
+
 	"google.golang.org/grpc"
 )
 
@@ -34,6 +36,6 @@ func drainGRPCServers(ctx context.Context, servers []*grpc.Server) error {
 		for _, server := range servers {
 			server.Stop()
 		}
-		return ctx.Err()
+		return util.StatusFromContext(ctx)
 	}
 }

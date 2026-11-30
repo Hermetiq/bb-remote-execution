@@ -16,7 +16,19 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-const snapshotChunkSizeBytes = 1024 * 1024
+const (
+	snapshotChunkSizeBytes = 1024 * 1024
+
+	// DefaultHandoverPeerTimeout bounds how long either side of a
+	// takeover waits for the other. The leader's queue is frozen while
+	// it waits, so a candidate that stops responding must not be able
+	// to stall builds indefinitely.
+	DefaultHandoverPeerTimeout = 30 * time.Second
+
+	// handoverRequestInterval limits how often a shutting down leader
+	// asks the coordinator for a successor.
+	handoverRequestInterval = time.Second
+)
 
 // HandoverServer implements schedulerhandover.HandoverServer for the
 // active leader scheduler instance.
@@ -24,15 +36,55 @@ type HandoverServer struct {
 	schedulerhandover.UnimplementedHandoverServer
 	gate              *LeaderGate
 	coordinatorClient coordinator.CoordinatorClient
+	peerTimeout       time.Duration
 }
 
 // NewHandoverServer creates a new HandoverServer backed by gate.
-func NewHandoverServer(gate *LeaderGate, coordinatorClients ...coordinator.CoordinatorClient) *HandoverServer {
-	s := &HandoverServer{gate: gate}
-	if len(coordinatorClients) > 0 {
-		s.coordinatorClient = coordinatorClients[0]
+//
+// coordinatorClient is used to transfer the Lease to the candidate. It
+// may only be nil if no coordinator manages leadership. peerTimeout
+// bounds both phases in which the leader waits for the candidate: from
+// freezing the queue until the candidate has restored the snapshot,
+// and from transferring leadership until the candidate has activated
+// its queue.
+func NewHandoverServer(gate *LeaderGate, coordinatorClient coordinator.CoordinatorClient, peerTimeout time.Duration) *HandoverServer {
+	return &HandoverServer{
+		gate:              gate,
+		coordinatorClient: coordinatorClient,
+		peerTimeout:       peerTimeout,
 	}
-	return s
+}
+
+// countSnapshotContents returns the number of tasks and operations
+// contained in a snapshot. The leader announces these counts, so that
+// the candidate can detect a snapshot that was not received in full.
+func countSnapshotContents(snap *schedulerstate.Snapshot) (tasksCount, operationsCount uint32) {
+	for _, pq := range snap.GetPlatformQueues() {
+		for _, scq := range pq.GetSizeClassQueues() {
+			tasksCount += uint32(len(scq.GetTasks()))
+			for _, t := range scq.GetTasks() {
+				operationsCount += uint32(len(t.GetOperations()))
+			}
+		}
+	}
+	return tasksCount, operationsCount
+}
+
+// runWithDeadline runs fn, which performs I/O on a handover stream, and
+// stops waiting for it once deadline passes. Upon failure the caller
+// must return from the RPC handler, as that cancels the stream and
+// causes any Send() or Recv() that fn is blocked on to return.
+func runWithDeadline(deadline time.Time, fn func() error) error {
+	done := make(chan error, 1)
+	go func() { done <- fn() }()
+	timer := time.NewTimer(time.Until(deadline))
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		return err
+	case <-timer.C:
+		return status.Error(codes.DeadlineExceeded, "Handover candidate did not respond in time")
+	}
 }
 
 // Ping verifies that the underlying InMemoryBuildQueue lock can be
@@ -55,7 +107,14 @@ func (s *HandoverServer) TakeOver(stream schedulerhandover.Handover_TakeOverServ
 		return status.Error(codes.InvalidArgument, "Candidate endpoints must be provided in BeginRequest")
 	}
 
-	if err := s.gate.BeginHandoverContext(stream.Context()); err != nil {
+	// The queue is frozen from here on. Bound the time spent waiting
+	// for the candidate, so that a candidate that disappears without
+	// closing its connection cannot stall all builds.
+	frozenDeadline := time.Now().Add(s.peerTimeout)
+	quiesceCtx, cancelQuiesce := context.WithDeadline(stream.Context(), frozenDeadline)
+	err = s.gate.BeginHandoverContext(quiesceCtx)
+	cancelQuiesce()
+	if err != nil {
 		return err
 	}
 	mayAbort, transferred := true, false
@@ -67,67 +126,10 @@ func (s *HandoverServer) TakeOver(stream schedulerhandover.Handover_TakeOverServ
 		}
 	}()
 
-	snap, err := s.gate.BuildQueue().Snapshot()
-	if err != nil {
-		return util.StatusWrap(err, "Failed to snapshot build queue state")
-	}
-	snapBytes, err := proto.Marshal(snap)
-	if err != nil {
-		return util.StatusWrap(err, "Failed to marshal build queue snapshot")
-	}
-
-	var tasksCount, opsCount uint32
-	for _, pq := range snap.GetPlatformQueues() {
-		for _, scq := range pq.GetSizeClassQueues() {
-			tasksCount += uint32(len(scq.GetTasks()))
-			for _, t := range scq.GetTasks() {
-				opsCount += uint32(len(t.GetOperations()))
-			}
-		}
-	}
-
-	if len(snapBytes) == 0 {
-		if err := stream.Send(&schedulerhandover.HandoverLeaderToClient{
-			Message: &schedulerhandover.HandoverLeaderToClient_SnapshotChunk_{
-				SnapshotChunk: &schedulerhandover.HandoverLeaderToClient_SnapshotChunk{
-					IsLast:          true,
-					TasksCount:      tasksCount,
-					OperationsCount: opsCount,
-				},
-			},
-		}); err != nil {
-			return util.StatusWrap(err, "Failed to send empty snapshot chunk")
-		}
-	} else {
-		for offset := 0; offset < len(snapBytes); offset += snapshotChunkSizeBytes {
-			end := offset + snapshotChunkSizeBytes
-			isLast := false
-			if end >= len(snapBytes) {
-				end = len(snapBytes)
-				isLast = true
-			}
-			if err := stream.Send(&schedulerhandover.HandoverLeaderToClient{
-				Message: &schedulerhandover.HandoverLeaderToClient_SnapshotChunk_{
-					SnapshotChunk: &schedulerhandover.HandoverLeaderToClient_SnapshotChunk{
-						Data:            snapBytes[offset:end],
-						IsLast:          isLast,
-						TasksCount:      tasksCount,
-						OperationsCount: opsCount,
-					},
-				},
-			}); err != nil {
-				return util.StatusWrap(err, "Failed to send snapshot chunk")
-			}
-		}
-	}
-
-	ackMsg, err := stream.Recv()
-	if err != nil {
-		return util.StatusWrap(err, "Failed to receive RestoredAck from candidate")
-	}
-	ack := ackMsg.GetRestoredAck()
-	if ack == nil || !ack.GetSuccess() {
-		return status.Errorf(codes.Aborted, "Candidate failed to restore snapshot: %s", ack.GetError())
+	if err := runWithDeadline(frozenDeadline, func() error {
+		return s.sendSnapshotAndAwaitRestore(stream)
+	}); err != nil {
+		return err
 	}
 
 	// Only the old leader may change the Lease. Once a write has been
@@ -159,23 +161,72 @@ func (s *HandoverServer) TakeOver(stream schedulerhandover.Handover_TakeOverServ
 		}
 	}
 	transferred = true
-	if err := stream.Send(&schedulerhandover.HandoverLeaderToClient{
-		Message: &schedulerhandover.HandoverLeaderToClient_LeadershipTransferred_{
-			LeadershipTransferred: &schedulerhandover.HandoverLeaderToClient_LeadershipTransferred{Epoch: epoch},
-		},
-	}); err != nil {
-		return util.StatusWrap(err, "Failed to send leadership transfer result")
-	}
-	// Keep callers parked until the candidate has enabled its restored queue.
-	// A lost acknowledgement still retires O: the Lease already belongs to N.
-	ackMsg, err = stream.Recv()
+	// Keep callers parked until the candidate has enabled its restored
+	// queue, but not indefinitely. A lost or late acknowledgement still
+	// retires O: the Lease already belongs to N.
+	return runWithDeadline(time.Now().Add(s.peerTimeout), func() error {
+		if err := stream.Send(&schedulerhandover.HandoverLeaderToClient{
+			Message: &schedulerhandover.HandoverLeaderToClient_LeadershipTransferred_{
+				LeadershipTransferred: &schedulerhandover.HandoverLeaderToClient_LeadershipTransferred{Epoch: epoch},
+			},
+		}); err != nil {
+			return util.StatusWrap(err, "Failed to send leadership transfer result")
+		}
+		ackMsg, err := stream.Recv()
+		if err != nil {
+			return util.StatusWrap(err, "Failed to receive activation acknowledgement")
+		}
+		if !ackMsg.GetCommit().GetCommitted() {
+			return status.Error(codes.Aborted, "Candidate did not acknowledge activation")
+		}
+		return nil
+	})
+}
+
+// sendSnapshotAndAwaitRestore streams a snapshot of the frozen build
+// queue to the candidate, and waits for the candidate to report that
+// it restored the snapshot successfully.
+func (s *HandoverServer) sendSnapshotAndAwaitRestore(stream schedulerhandover.Handover_TakeOverServer) error {
+	snap, err := s.gate.BuildQueue().Snapshot()
 	if err != nil {
-		return util.StatusWrap(err, "Failed to receive activation acknowledgement")
+		return util.StatusWrap(err, "Failed to snapshot build queue state")
 	}
-	if !ackMsg.GetCommit().GetCommitted() {
-		return status.Error(codes.Aborted, "Candidate did not acknowledge activation")
+	snapBytes, err := proto.Marshal(snap)
+	if err != nil {
+		return util.StatusWrap(err, "Failed to marshal build queue snapshot")
+	}
+	tasksCount, operationsCount := countSnapshotContents(snap)
+
+	// Always send at least one chunk, so that an empty snapshot is
+	// still terminated by a chunk with IsLast set.
+	for offset := 0; ; offset += snapshotChunkSizeBytes {
+		end := min(offset+snapshotChunkSizeBytes, len(snapBytes))
+		isLast := end == len(snapBytes)
+		if err := stream.Send(&schedulerhandover.HandoverLeaderToClient{
+			Message: &schedulerhandover.HandoverLeaderToClient_SnapshotChunk_{
+				SnapshotChunk: &schedulerhandover.HandoverLeaderToClient_SnapshotChunk{
+					Data:            snapBytes[offset:end],
+					IsLast:          isLast,
+					TasksCount:      tasksCount,
+					OperationsCount: operationsCount,
+				},
+			},
+		}); err != nil {
+			return util.StatusWrap(err, "Failed to send snapshot chunk")
+		}
+		if isLast {
+			break
+		}
 	}
 
+	ackMsg, err := stream.Recv()
+	if err != nil {
+		return util.StatusWrap(err, "Failed to receive RestoredAck from candidate")
+	}
+	ack := ackMsg.GetRestoredAck()
+	if ack == nil || !ack.GetSuccess() {
+		return status.Errorf(codes.Aborted, "Candidate failed to restore snapshot: %s", ack.GetError())
+	}
 	return nil
 }
 
@@ -192,7 +243,7 @@ func ExecuteTakeOver(
 	leaderEndpoints *schedulerhandover.LeaderEndpoints,
 	leaseEpoch uint64,
 ) error {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, DefaultHandoverPeerTimeout)
 	defer cancel()
 	if leaderEndpoints == nil || leaderEndpoints.GetHandoverEndpoint() == "" {
 		return status.Error(codes.InvalidArgument, "Current leader handover endpoint is empty")
@@ -223,6 +274,7 @@ func ExecuteTakeOver(
 	}
 
 	var buf bytes.Buffer
+	var lastChunk *schedulerhandover.HandoverLeaderToClient_SnapshotChunk
 	for {
 		msg, err := stream.Recv()
 		if err != nil {
@@ -234,33 +286,37 @@ func ExecuteTakeOver(
 		}
 		buf.Write(chunk.GetData())
 		if chunk.GetIsLast() {
+			lastChunk = chunk
 			break
 		}
 	}
 
+	// Report restore failures to the leader, so that it unfreezes its
+	// queue immediately instead of waiting for its peer timeout.
+	rejectSnapshot := func(err error) error {
+		_ = stream.Send(&schedulerhandover.HandoverClientToLeader{
+			Message: &schedulerhandover.HandoverClientToLeader_RestoredAck_{
+				RestoredAck: &schedulerhandover.HandoverClientToLeader_RestoredAck{
+					Success: false,
+					Error:   err.Error(),
+				},
+			},
+		})
+		return err
+	}
 	var snap schedulerstate.Snapshot
 	if err := proto.Unmarshal(buf.Bytes(), &snap); err != nil {
-		_ = stream.Send(&schedulerhandover.HandoverClientToLeader{
-			Message: &schedulerhandover.HandoverClientToLeader_RestoredAck_{
-				RestoredAck: &schedulerhandover.HandoverClientToLeader_RestoredAck{
-					Success: false,
-					Error:   err.Error(),
-				},
-			},
-		})
-		return util.StatusWrap(err, "Failed to unmarshal snapshot")
+		return rejectSnapshot(util.StatusWrap(err, "Failed to unmarshal snapshot"))
 	}
-
+	if tasksCount, operationsCount := countSnapshotContents(&snap); tasksCount != lastChunk.GetTasksCount() || operationsCount != lastChunk.GetOperationsCount() {
+		return rejectSnapshot(status.Errorf(
+			codes.DataLoss,
+			"Snapshot contains %d tasks and %d operations, while the leader announced %d tasks and %d operations",
+			tasksCount, operationsCount, lastChunk.GetTasksCount(), lastChunk.GetOperationsCount(),
+		))
+	}
 	if err := gate.BuildQueue().RestoreState(&snap); err != nil {
-		_ = stream.Send(&schedulerhandover.HandoverClientToLeader{
-			Message: &schedulerhandover.HandoverClientToLeader_RestoredAck_{
-				RestoredAck: &schedulerhandover.HandoverClientToLeader_RestoredAck{
-					Success: false,
-					Error:   err.Error(),
-				},
-			},
-		})
-		return util.StatusWrap(err, "Failed to restore snapshot state")
+		return rejectSnapshot(util.StatusWrap(err, "Failed to restore snapshot state"))
 	}
 
 	if err := stream.Send(&schedulerhandover.HandoverClientToLeader{
@@ -448,14 +504,23 @@ func drainScheduler(gate *LeaderGate, client coordinator.CoordinatorClient, self
 	ctx, cancel := context.WithTimeout(context.Background(), period)
 	defer cancel()
 	// A single-replica deployment may need time for its replacement to
-	// appear. Keep requesting a peer while leadership is still ours.
+	// appear. Keep requesting a peer while leadership is still ours, but
+	// don't flood the coordinator or the logs while waiting.
+	var lastRequest time.Time
+	var lastRequestError string
 	for gate.Role() == GateRoleLeader || gate.Role() == GateRoleHandingOver {
-		if gate.Role() == GateRoleLeader {
+		if gate.Role() == GateRoleLeader && time.Since(lastRequest) >= handoverRequestInterval {
+			lastRequest = time.Now()
 			requestCtx, requestCancel := context.WithTimeout(ctx, 5*time.Second)
 			_, err := client.RequestHandover(requestCtx, &coordinator.RequestHandoverRequest{SelfId: self.GetLeaderId()})
 			requestCancel()
 			if err != nil && ctx.Err() == nil {
-				log.Printf("Waiting for shutdown handover peer: %v", err)
+				if message := err.Error(); message != lastRequestError {
+					log.Printf("Waiting for shutdown handover peer: %v", err)
+					lastRequestError = message
+				}
+			} else {
+				lastRequestError = ""
 			}
 		}
 		select {

@@ -51,8 +51,8 @@ func main() {
 		if err := util.UnmarshalConfigurationFromFile(os.Args[1], &configuration); err != nil {
 			return util.StatusWrapf(err, "Failed to read configuration from %s", os.Args[1])
 		}
-		if (configuration.Coordinator != nil) != (len(configuration.HandoverGrpcServers) > 0) {
-			return status.Error(codes.InvalidArgument, "Coordinator and handover gRPC servers must be configured together")
+		if err := validateCoordinatorConfiguration(&configuration); err != nil {
+			return util.StatusWrap(err, "Invalid coordinator configuration")
 		}
 		lifecycleState, grpcClientFactory, err := global.ApplyConfiguration(configuration.Global, dependenciesGroup)
 		if err != nil {
@@ -318,7 +318,7 @@ func main() {
 			return util.StatusWrap(err, "Build queue state gRPC server failure")
 		}
 		if len(configuration.HandoverGrpcServers) > 0 {
-			handoverServer := scheduler.NewHandoverServer(gate, coordClient)
+			handoverServer := scheduler.NewHandoverServer(gate, coordClient, scheduler.DefaultHandoverPeerTimeout)
 			if err := bb_grpc.NewServersFromConfigurationAndServe(
 				configuration.HandoverGrpcServers,
 				func(s grpc.ServiceRegistrar) {

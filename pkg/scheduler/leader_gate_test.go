@@ -36,7 +36,7 @@ func startGateServer(t *testing.T, gate *scheduler.LeaderGate) (string, func(str
 	remoteexecution.RegisterExecutionServer(srv, gate)
 	remoteworker.RegisterOperationQueueServer(srv, gate)
 	buildqueuestate.RegisterBuildQueueStateServer(srv, gate)
-	schedulerhandover.RegisterHandoverServer(srv, scheduler.NewHandoverServer(gate))
+	schedulerhandover.RegisterHandoverServer(srv, scheduler.NewHandoverServer(gate, nil, scheduler.DefaultHandoverPeerTimeout))
 	go func() {
 		_ = srv.Serve(lis)
 	}()

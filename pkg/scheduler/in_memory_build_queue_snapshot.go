@@ -187,7 +187,12 @@ func lowestOperationName(t *task) string {
 // RestoreState populates InMemoryBuildQueue from a handover Snapshot.
 // Predeclared platform queues already registered on bq retain their
 // configured parameters, while dynamically registered queues and tasks
-// from the snapshot are merged in.
+// from the snapshot are added.
+//
+// The build queue may not contain any operations or workers yet. A
+// snapshot restored on top of existing work would duplicate tasks and
+// corrupt the bookkeeping of operations and workers sharing names with
+// restored ones.
 func (bq *InMemoryBuildQueue) RestoreState(snap *schedulerstate.Snapshot) error {
 	if snap == nil {
 		return nil
@@ -195,6 +200,15 @@ func (bq *InMemoryBuildQueue) RestoreState(snap *schedulerstate.Snapshot) error 
 
 	bq.enter(bq.clock.Now())
 	defer bq.leave()
+
+	if len(bq.operationsNameMap) > 0 {
+		return status.Error(codes.FailedPrecondition, "Cannot restore a snapshot into a build queue that already contains operations")
+	}
+	for _, scq := range bq.sizeClassQueues {
+		if len(scq.workers) > 0 {
+			return status.Error(codes.FailedPrecondition, "Cannot restore a snapshot into a build queue that already contains workers")
+		}
+	}
 
 	if snap.PlatformQueueAbsenceHardFailureTime != nil {
 		bq.platformQueueAbsenceHardFailureTime = snap.PlatformQueueAbsenceHardFailureTime.AsTime()

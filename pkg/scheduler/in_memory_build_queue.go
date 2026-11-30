@@ -1561,13 +1561,6 @@ func (bq *InMemoryBuildQueue) ForceCleanup() {
 	bq.leave()
 }
 
-// Ping acquires and releases the build queue lock to verify that the
-// scheduler's main loop is responsive.
-func (bq *InMemoryBuildQueue) Ping() {
-	bq.enter(bq.clock.Now())
-	bq.leave()
-}
-
 // getIdleSynchronizeResponse returns a synchronization response that
 // explicitly instructs a worker to return to the idle state.
 func (bq *InMemoryBuildQueue) getIdleSynchronizeResponse() *remoteworker.SynchronizeResponse {

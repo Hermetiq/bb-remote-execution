@@ -10,6 +10,7 @@ go_library(
         "action_reader.go",
         "build_queue_state_service.go",
         "configuration_reloader.go",
+        "coordinator_configuration.go",
         "grpc_drain.go",
         "main.go",
     ],
@@ -144,6 +145,7 @@ go_test(
     srcs = [
         "action_reader_test.go",
         "configuration_reloader_test.go",
+        "coordinator_configuration_test.go",
         "grpc_drain_test.go",
     ],
     embed = [":bb_scheduler_lib"],

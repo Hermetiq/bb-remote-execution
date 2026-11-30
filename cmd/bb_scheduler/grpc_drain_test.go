@@ -106,17 +106,22 @@ func TestDrainGRPCServersPreservesRelaysAndRejectsNewStreams(t *testing.T) {
 		require.Equal(t, codes.Unavailable, status.Code(err), "retired server must reject new streams at the transport")
 	}
 	require.EqualValues(t, 2, backend.calls.Load(), "new calls must not reach the successor through the retired server")
-	select {
-	case err := <-done:
-		t.Fatalf("drain returned before existing relays completed: %v", err)
-	default:
-	}
 	// The outbound successor connection must remain usable throughout drain.
 	probe, err := remoteexecution.NewExecutionClient(outbound).WaitExecution(ctx, &remoteexecution.WaitExecutionRequest{Name: "probe"})
 	require.NoError(t, err)
 	operation, err := probe.Recv()
 	require.NoError(t, err)
 	require.Equal(t, "outbound-client-alive", operation.Name)
+	// Drain must keep waiting as long as the relays are active, not
+	// merely at a single point in time.
+	require.Never(t, func() bool {
+		select {
+		case <-done:
+			return true
+		default:
+			return false
+		}
+	}, 50*time.Millisecond, time.Millisecond, "drain returned before existing relays completed")
 	close(backend.release)
 	for _, stream := range streams {
 		operation, err := stream.Recv()
@@ -150,7 +155,7 @@ func TestDrainGRPCServersHonorsDeadline(t *testing.T) {
 	go func() { done <- drainGRPCServers(drainCtx, []*grpc.Server{server}) }()
 	select {
 	case err := <-done:
-		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Equal(t, codes.DeadlineExceeded, status.Code(err))
 	case <-ctx.Done():
 		t.Fatal("stuck stream prevented bounded shutdown")
 	}

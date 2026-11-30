@@ -55,9 +55,17 @@ message HandoverLeaderToClient {
     uint64 epoch = 1;
   }
 
+  // A part of the serialized buildbarn.schedulerstate.Snapshot message.
+  // The candidate concatenates the data of all chunks up to and including
+  // the one with is_last set.
   message SnapshotChunk {
     bytes data = 1;
     bool is_last = 2;
+
+    // The number of tasks and operations contained in the snapshot. The
+    // candidate compares these against the snapshot received when
+    // is_last is set, and refuses to restore a snapshot that does not
+    // match.
     uint32 tasks_count = 3;
     uint32 operations_count = 4;
   }

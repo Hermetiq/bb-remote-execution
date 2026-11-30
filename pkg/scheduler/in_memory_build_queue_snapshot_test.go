@@ -421,6 +421,53 @@ func TestInMemoryBuildQueueRestoreRejectsCollidingWorkerIDs(t *testing.T) {
 	require.Equal(t, codes.FailedPrecondition, status.Code(bq.RestoreState(snapshot)))
 }
 
+func TestInMemoryBuildQueueRestoreRejectsNonEmptyQueue(t *testing.T) {
+	// Restoring is only safe into a queue that holds no work of its
+	// own, as restored entries would otherwise be merged with, or
+	// collide with, existing ones. The queue must remain unmodified.
+	ctx := context.Background()
+
+	t.Run("Operations", func(t *testing.T) {
+		now := time.Unix(1000, 0)
+		bq := newBuildQueueForRestoreTest(t, &now, []uint32{0})
+		require.NoError(t, bq.RestoreState(snapshotForRestoreTest(0, snapshotTaskForRestoreTest(remoteexecution.ExecutionStage_QUEUED))))
+
+		second := snapshotTaskForRestoreTest(remoteexecution.ExecutionStage_QUEUED)
+		second.Operations[0].Name = "other"
+		second.DesiredState.ActionDigest.Hash = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		testutil.RequireEqualStatus(
+			t,
+			status.Error(codes.FailedPrecondition, "Cannot restore a snapshot into a build queue that already contains operations"),
+			bq.RestoreState(snapshotForRestoreTest(0, second)),
+		)
+		_, err := bq.GetOperation(ctx, &buildqueuestate.GetOperationRequest{OperationName: "other"})
+		require.Equal(t, codes.NotFound, status.Code(err))
+	})
+
+	t.Run("Workers", func(t *testing.T) {
+		bq := newHandoverTestQueue()
+		synchronizeCtx, cancel := context.WithTimeout(ctx, 10*time.Millisecond)
+		defer cancel()
+		_, err := bq.Synchronize(synchronizeCtx, &remoteworker.SynchronizeRequest{
+			WorkerId:           map[string]string{"worker": "idle"},
+			InstanceNamePrefix: "main",
+			Platform:           platformForTesting,
+			CurrentState: &remoteworker.CurrentState{
+				WorkerState: &remoteworker.CurrentState_Idle{Idle: &emptypb.Empty{}},
+			},
+		})
+		require.Equal(t, codes.DeadlineExceeded, status.Code(err))
+
+		testutil.RequireEqualStatus(
+			t,
+			status.Error(codes.FailedPrecondition, "Cannot restore a snapshot into a build queue that already contains workers"),
+			bq.RestoreState(handoverTestSnapshot()),
+		)
+		_, err = bq.GetOperation(ctx, &buildqueuestate.GetOperationRequest{OperationName: "operation"})
+		require.Equal(t, codes.NotFound, status.Code(err))
+	})
+}
+
 func TestInMemoryBuildQueueRestoredFallbackTimeout(t *testing.T) {
 	for _, oldSizeClass := range []uint32{1, 2} {
 		now := time.Unix(1000, 0)

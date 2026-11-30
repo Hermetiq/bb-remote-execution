@@ -292,6 +292,16 @@ func forwardIncomingMetadata(ctx context.Context) context.Context {
 	return ctx
 }
 
+// wasInterruptedByGate returns whether a local call failed because the
+// gate canceled it to hand over or step down, as opposed to the client
+// canceling it. A call that completed successfully before observing the
+// cancellation was not interrupted. Replaying it would repeat its
+// effects, such as sending a second final Execute response, or making
+// a worker that was just assigned a task ask for work again.
+func wasInterruptedByGate(clientCtx, callCtx context.Context, err error) bool {
+	return err != nil && clientCtx.Err() == nil && callCtx.Err() != nil
+}
+
 // waitWhileHandingOver blocks while g.role == GateRoleHandingOver or until ctx is done.
 // Must be called with g.mu held.
 func (g *LeaderGate) waitWhileHandingOverLocked(ctx context.Context) error {
@@ -448,7 +458,7 @@ func (g *LeaderGate) executeOrWait(in *remoteexecution.ExecuteRequest, initialOp
 			if g.inFlightLocalCalls == 0 {
 				g.cond.Broadcast()
 			}
-			interruptedByGate := ctx.Err() == nil && callCtx.Err() != nil
+			interruptedByGate := wasInterruptedByGate(ctx, callCtx, err)
 			g.mu.Unlock()
 			callCancel()
 
@@ -543,7 +553,7 @@ func (g *LeaderGate) Synchronize(ctx context.Context, request *remoteworker.Sync
 			if g.inFlightLocalCalls == 0 {
 				g.cond.Broadcast()
 			}
-			interruptedByGate := ctx.Err() == nil && callCtx.Err() != nil
+			interruptedByGate := wasInterruptedByGate(ctx, callCtx, err)
 			g.mu.Unlock()
 			callCancel()
 
@@ -592,7 +602,7 @@ func runBuildQueueStateUnary[Req, Resp any](
 			if g.inFlightLocalCalls == 0 {
 				g.cond.Broadcast()
 			}
-			interruptedByGate := ctx.Err() == nil && callCtx.Err() != nil
+			interruptedByGate := wasInterruptedByGate(ctx, callCtx, err)
 			g.mu.Unlock()
 			callCancel()
 

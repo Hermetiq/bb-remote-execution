@@ -193,6 +193,7 @@ message ApplicationConfiguration {
 
   // Optional: gRPC servers to spawn to expose the Handover service for
   // zero-downtime blue/green state transfer between scheduler pods.
+  // Must be configured if and only if coordinator is set.
   repeated buildbarn.configuration.grpc.ServerConfiguration
       handover_grpc_servers = 26;
 
@@ -212,16 +213,22 @@ message ApplicationConfiguration {
       legacy_content_addressable_storage = 28;
 }
 
+// Options for running the scheduler as one of several instances whose
+// leadership is managed by a coordinator sidecar. Only the leader serves
+// requests from its in-memory state. Other instances forward requests to
+// the leader, and take over its state during rollouts.
 message CoordinatorConfiguration {
-  // gRPC client configuration for connecting to the local coordinator
-  // sidecar (e.g., address: "unix:///run/bb-coordinator/coordinator.sock").
+  // Required: gRPC client configuration for connecting to the local
+  // coordinator sidecar (e.g., address:
+  // "unix:///run/bb-coordinator/coordinator.sock").
   buildbarn.configuration.grpc.ClientConfiguration client = 1;
 
-  // Unique identifier of this scheduler instance (typically POD_NAME).
+  // Required: Unique identifier of this scheduler instance (typically
+  // POD_NAME).
   string self_id = 2;
 
-  // Endpoints advertised to peer scheduler instances for forwarding and
-  // handover RPCs (e.g., "$(POD_IP):8982").
+  // Required: Endpoints advertised to peer scheduler instances for
+  // forwarding and handover RPCs (e.g., "$(POD_IP):8982").
   string self_client_endpoint = 3;
   string self_worker_endpoint = 4;
   string self_state_endpoint = 5;
@@ -239,12 +246,15 @@ message CoordinatorConfiguration {
 
   // Duration after state restore during which restored operations may
   // exist with zero waiters while relayed streams re-attach via
-  // WaitExecution. Defaults to 30s.
+  // WaitExecution. Defaults to the timeout used for operations without
+  // waiters in general, which is one minute.
   google.protobuf.Duration recovered_operation_grace_period = 9;
 
-  // Maximum time a retired leader waits on SIGTERM for open relayed
-  // Execute / WaitExecution streams to finish before shutting down.
-  // Defaults to 1740s.
+  // Maximum time a scheduler spends shutting down after receiving
+  // SIGTERM. This includes the time a leader waits for a successor to
+  // take over its state, followed by the time spent waiting for open
+  // relayed Execute / WaitExecution streams to finish. Defaults to
+  // 1740s.
   google.protobuf.Duration relay_drain_period = 10;
 }
 
