@@ -36,6 +36,7 @@ func drainGRPCServers(ctx context.Context, servers []*grpc.Server) error {
 		for _, server := range servers {
 			server.Stop()
 		}
+		<-done
 		return util.StatusFromContext(ctx)
 	}
 }

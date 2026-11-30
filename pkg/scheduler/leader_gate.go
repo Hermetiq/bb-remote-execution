@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"sync"
+	"sync/atomic"
 
 	remoteexecution "github.com/bazelbuild/remote-apis/build/bazel/remote/execution/v2"
 	"github.com/buildbarn/bb-remote-execution/pkg/proto/buildqueuestate"
@@ -44,6 +45,12 @@ const (
 // EndpointDialer dials a peer scheduler gRPC endpoint address.
 type EndpointDialer func(endpoint string) (grpc.ClientConnInterface, error)
 
+type dialCall struct {
+	done chan struct{}
+	conn grpc.ClientConnInterface
+	err  error
+}
+
 // LeaderGate wraps an InMemoryBuildQueue to provide role-based request
 // gating, transparent follower/retired RPC forwarding, and zero-downtime
 // Execute/WaitExecution stream relaying across blue/green handovers.
@@ -58,9 +65,9 @@ type LeaderGate struct {
 	role                 GateRole
 	leaderEndpoints      *schedulerhandover.LeaderEndpoints
 	conns                map[string]grpc.ClientConnInterface
+	dialing              map[string]*dialCall
 	inFlightLocalCalls   int
 	activeLocalCancels   map[*context.CancelFunc]struct{}
-	activeRelays         int
 	activeExecutionCalls int
 	failure              chan struct{}
 	failureErr           error
@@ -82,6 +89,7 @@ func NewLeaderGate(bq *InMemoryBuildQueue, dialer EndpointDialer, initialRole Ga
 		role:               initialRole,
 		leaderEndpoints:    initialLeader,
 		conns:              map[string]grpc.ClientConnInterface{},
+		dialing:            map[string]*dialCall{},
 		activeLocalCancels: map[*context.CancelFunc]struct{}{},
 		failure:            make(chan struct{}),
 	}
@@ -241,23 +249,31 @@ func (g *LeaderGate) CommitHandover(newLeader *schedulerhandover.LeaderEndpoints
 	g.cond.Broadcast()
 }
 
+// UpdateRetiredLeader updates the forwarding target while the gate is
+// already retired, so chained handovers (O -> N1 -> N2) keep forwarding
+// remaining callers to the latest leader.
+func (g *LeaderGate) UpdateRetiredLeader(newLeader *schedulerhandover.LeaderEndpoints) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.role == GateRoleRetired && newLeader != nil {
+		g.leaderEndpoints = newLeader
+	}
+}
+
 // WaitForRelays blocks until all active relayed streams have completed
 // or ctx is canceled.
 func (g *LeaderGate) WaitForRelays(ctx context.Context) error {
-	done := make(chan struct{})
-	go func() {
-		select {
-		case <-ctx.Done():
-			g.mu.Lock()
-			g.cond.Broadcast()
-			g.mu.Unlock()
-		case <-done:
-		}
-	}()
-	defer close(done)
-
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.activeExecutionCalls == 0 {
+		return nil
+	}
+	stop := context.AfterFunc(ctx, func() {
+		g.mu.Lock()
+		g.cond.Broadcast()
+		g.mu.Unlock()
+	})
+	defer stop()
 	for g.activeExecutionCalls > 0 {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -267,22 +283,45 @@ func (g *LeaderGate) WaitForRelays(ctx context.Context) error {
 	return nil
 }
 
-func (g *LeaderGate) getConnLocked(endpoint string) (grpc.ClientConnInterface, error) {
+func (g *LeaderGate) getConn(endpoint string) (grpc.ClientConnInterface, error) {
 	if endpoint == "" {
 		return nil, status.Error(codes.Unavailable, "No scheduler leader endpoint available")
 	}
+
+	g.mu.Lock()
 	if conn, ok := g.conns[endpoint]; ok {
+		g.mu.Unlock()
 		return conn, nil
 	}
+	if pending, ok := g.dialing[endpoint]; ok {
+		g.mu.Unlock()
+		<-pending.done
+		return pending.conn, pending.err
+	}
 	if g.dialer == nil {
+		g.mu.Unlock()
 		return nil, status.Error(codes.Unavailable, "No endpoint dialer configured on LeaderGate")
 	}
-	conn, err := g.dialer(endpoint)
+	pending := &dialCall{done: make(chan struct{})}
+	g.dialing[endpoint] = pending
+	dialer := g.dialer
+	g.mu.Unlock()
+
+	conn, err := dialer(endpoint)
 	if err != nil {
-		return nil, util.StatusWrapf(err, "Failed to dial leader endpoint %#v", endpoint)
+		err = util.StatusWrapf(err, "Failed to dial leader endpoint %#v", endpoint)
 	}
-	g.conns[endpoint] = conn
-	return conn, nil
+
+	g.mu.Lock()
+	delete(g.dialing, endpoint)
+	if err == nil {
+		g.conns[endpoint] = conn
+	}
+	pending.conn, pending.err = conn, err
+	close(pending.done)
+	g.mu.Unlock()
+
+	return conn, err
 }
 
 func forwardIncomingMetadata(ctx context.Context) context.Context {
@@ -311,17 +350,12 @@ func (g *LeaderGate) waitWhileHandingOverLocked(ctx context.Context) error {
 	if g.role != GateRoleHandingOver {
 		return nil
 	}
-	done := make(chan struct{})
-	go func() {
-		select {
-		case <-ctx.Done():
-			g.mu.Lock()
-			g.cond.Broadcast()
-			g.mu.Unlock()
-		case <-done:
-		}
-	}()
-	defer close(done)
+	stop := context.AfterFunc(ctx, func() {
+		g.mu.Lock()
+		g.cond.Broadcast()
+		g.mu.Unlock()
+	})
+	defer stop()
 
 	for g.role == GateRoleHandingOver {
 		if err := ctx.Err(); err != nil {
@@ -342,17 +376,27 @@ type executionSend struct {
 
 // executionSender owns the only goroutine writing to a client stream.
 // Queue calls can abandon a pending send on handover without waiting for
-// HTTP/2 flow control, while subsequent relays retain message ordering.
+// HTTP/2 flow control, while subsequent relays retain message ordering
+// and never emit a second message after a final (Done) Operation.
 type executionSender struct {
-	requests chan executionSend
-	done     chan struct{}
-	err      error
-	stop     context.CancelFunc
+	outCtx    context.Context
+	requests  chan executionSend
+	done      chan struct{}
+	err       error
+	stop      context.CancelFunc
+	inSend    atomic.Bool
+	completed atomic.Bool
 }
 
 func newExecutionSender(out remoteexecution.Execution_ExecuteServer) *executionSender {
-	ctx, stop := context.WithCancel(out.Context())
-	s := &executionSender{requests: make(chan executionSend), done: make(chan struct{}), stop: stop}
+	outCtx := out.Context()
+	ctx, stop := context.WithCancel(outCtx)
+	s := &executionSender{
+		outCtx:   outCtx,
+		requests: make(chan executionSend),
+		done:     make(chan struct{}),
+		stop:     stop,
+	}
 	go func() {
 		defer close(s.done)
 		for {
@@ -361,7 +405,15 @@ func newExecutionSender(out remoteexecution.Execution_ExecuteServer) *executionS
 				s.err = util.StatusFromContext(ctx)
 				return
 			case request := <-s.requests:
+				s.inSend.Store(true)
 				err := out.Send(request.op)
+				s.inSend.Store(false)
+				if err == nil && request.op.GetDone() {
+					s.completed.Store(true)
+					s.err = nil
+					request.result <- nil
+					return
+				}
 				request.result <- err
 				if err != nil {
 					s.err = err
@@ -371,6 +423,17 @@ func newExecutionSender(out remoteexecution.Execution_ExecuteServer) *executionS
 		}
 	}()
 	return s
+}
+
+func (s *executionSender) isCompleted() bool {
+	return s.completed.Load()
+}
+
+func (s *executionSender) close() {
+	s.stop()
+	if !s.inSend.Load() || s.outCtx.Err() != nil {
+		<-s.done
+	}
 }
 
 func (s *executionSender) send(ctx context.Context, op *longrunningpb.Operation) error {
@@ -421,13 +484,17 @@ func (g *LeaderGate) executeOrWait(in *remoteexecution.ExecuteRequest, initialOp
 	ctx := out.Context()
 	capturedName := initialOperationName
 	sender := newExecutionSender(out)
-	defer sender.stop()
+	defer sender.close()
 
 	for {
 		g.mu.Lock()
 		if err := g.waitWhileHandingOverLocked(ctx); err != nil {
 			g.mu.Unlock()
 			return err
+		}
+		if sender.isCompleted() {
+			g.mu.Unlock()
+			return nil
 		}
 
 		if g.role == GateRoleLeader {
@@ -462,28 +529,22 @@ func (g *LeaderGate) executeOrWait(in *remoteexecution.ExecuteRequest, initialOp
 			g.mu.Unlock()
 			callCancel()
 
+			if sender.isCompleted() {
+				return nil
+			}
 			if interruptedByGate {
 				continue
 			}
 			return err
 		}
 
-		conn, err := g.getConnLocked(g.leaderEndpoints.GetClientEndpoint())
-		if err != nil {
-			g.mu.Unlock()
-			return err
-		}
-		g.activeRelays++
+		endpoint := g.leaderEndpoints.GetClientEndpoint()
 		g.mu.Unlock()
 
-		defer func() {
-			g.mu.Lock()
-			g.activeRelays--
-			if g.activeRelays == 0 {
-				g.cond.Broadcast()
-			}
-			g.mu.Unlock()
-		}()
+		conn, err := g.getConn(endpoint)
+		if err != nil {
+			return err
+		}
 
 		execClient := remoteexecution.NewExecutionClient(conn)
 		outCtx := forwardIncomingMetadata(ctx)
@@ -511,6 +572,9 @@ func (g *LeaderGate) executeOrWait(in *remoteexecution.ExecuteRequest, initialOp
 			}
 			if err := sender.send(ctx, op); err != nil {
 				return err
+			}
+			if sender.isCompleted() {
+				return nil
 			}
 		}
 	}
@@ -563,8 +627,9 @@ func (g *LeaderGate) Synchronize(ctx context.Context, request *remoteworker.Sync
 			return resp, err
 		}
 
-		conn, err := g.getConnLocked(g.leaderEndpoints.GetWorkerEndpoint())
+		endpoint := g.leaderEndpoints.GetWorkerEndpoint()
 		g.mu.Unlock()
+		conn, err := g.getConn(endpoint)
 		if err != nil {
 			return nil, err
 		}
@@ -612,8 +677,9 @@ func runBuildQueueStateUnary[Req, Resp any](
 			return resp, err
 		}
 
-		conn, err := g.getConnLocked(g.leaderEndpoints.GetStateEndpoint())
+		endpoint := g.leaderEndpoints.GetStateEndpoint()
 		g.mu.Unlock()
+		conn, err := g.getConn(endpoint)
 		if err != nil {
 			return zero, err
 		}

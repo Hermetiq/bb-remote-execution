@@ -250,7 +250,11 @@ func main() {
 			if err := reloadIntervalMessage.CheckValid(); err != nil {
 				return util.StatusWrap(err, "Invalid configuration reload interval")
 			}
-			if reloadInterval := reloadIntervalMessage.AsDuration(); reloadInterval > 0 {
+			reloadInterval := reloadIntervalMessage.AsDuration()
+			if reloadInterval < 0 {
+				return status.Error(codes.InvalidArgument, "Configuration reload interval must not be negative")
+			}
+			if reloadInterval > 0 {
 				configurationPath := os.Args[1]
 				initialActionRouterConfiguration := configuration.ActionRouter
 				dependenciesGroup.Go(func(ctx context.Context, siblingsGroup, dependenciesGroup program.Group) error {

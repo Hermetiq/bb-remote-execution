@@ -945,3 +945,181 @@ func TestInMemoryBuildQueueAdoptionTimeoutReenqueuesTask(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, opResp.Operation.GetQueued())
 }
+
+func TestInMemoryBuildQueueRestoreRejectsMalformedSnapshots(t *testing.T) {
+	// Malformed or inconsistent snapshots must return clean gRPC errors
+	// without panicking and without leaving partial state behind in bq.
+	for _, tc := range []struct {
+		name     string
+		build    func() *schedulerstate.Snapshot
+		wantCode codes.Code
+	}{
+		{
+			name: "QueuedWithoutAction",
+			build: func() *schedulerstate.Snapshot {
+				task := snapshotTaskForRestoreTest(remoteexecution.ExecutionStage_QUEUED)
+				task.DesiredState.Action = nil
+				return snapshotForRestoreTest(0, task)
+			},
+			wantCode: codes.InvalidArgument,
+		},
+		{
+			name: "ExecutingWithoutAction",
+			build: func() *schedulerstate.Snapshot {
+				task := snapshotTaskForRestoreTest(remoteexecution.ExecutionStage_EXECUTING)
+				task.DesiredState.Action = nil
+				return snapshotForRestoreTest(0, task)
+			},
+			wantCode: codes.InvalidArgument,
+		},
+		{
+			name: "CompletedWithoutExecuteResponse",
+			build: func() *schedulerstate.Snapshot {
+				task := snapshotTaskForRestoreTest(remoteexecution.ExecutionStage_COMPLETED)
+				task.ExecuteResponse = nil
+				return snapshotForRestoreTest(0, task)
+			},
+			wantCode: codes.InvalidArgument,
+		},
+		{
+			name: "UnsupportedStage",
+			build: func() *schedulerstate.Snapshot {
+				task := snapshotTaskForRestoreTest(remoteexecution.ExecutionStage_UNKNOWN)
+				return snapshotForRestoreTest(0, task)
+			},
+			wantCode: codes.InvalidArgument,
+		},
+		{
+			name: "EmptyOperations",
+			build: func() *schedulerstate.Snapshot {
+				task := snapshotTaskForRestoreTest(remoteexecution.ExecutionStage_QUEUED)
+				task.Operations = nil
+				return snapshotForRestoreTest(0, task)
+			},
+			wantCode: codes.InvalidArgument,
+		},
+		{
+			name: "EmptyOperationName",
+			build: func() *schedulerstate.Snapshot {
+				task := snapshotTaskForRestoreTest(remoteexecution.ExecutionStage_QUEUED)
+				task.Operations[0].Name = ""
+				return snapshotForRestoreTest(0, task)
+			},
+			wantCode: codes.InvalidArgument,
+		},
+		{
+			name: "DuplicateOperationNameAcrossTasks",
+			build: func() *schedulerstate.Snapshot {
+				first := snapshotTaskForRestoreTest(remoteexecution.ExecutionStage_QUEUED)
+				second := snapshotTaskForRestoreTest(remoteexecution.ExecutionStage_QUEUED)
+				second.DesiredState.ActionDigest.Hash = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+				return snapshotForRestoreTest(0, first, second)
+			},
+			wantCode: codes.FailedPrecondition,
+		},
+		{
+			name: "DuplicateInvocationPathOnTask",
+			build: func() *schedulerstate.Snapshot {
+				task := snapshotTaskForRestoreTest(remoteexecution.ExecutionStage_QUEUED)
+				task.Operations = append(task.Operations, &schedulerstate.OperationSnapshot{Name: "op-2"})
+				return snapshotForRestoreTest(0, task)
+			},
+			wantCode: codes.FailedPrecondition,
+		},
+		{
+			name: "DuplicateInFlightCacheableDigest",
+			build: func() *schedulerstate.Snapshot {
+				first := snapshotTaskForRestoreTest(remoteexecution.ExecutionStage_QUEUED)
+				second := snapshotTaskForRestoreTest(remoteexecution.ExecutionStage_QUEUED)
+				second.Operations[0].Name = "op-2"
+				return snapshotForRestoreTest(0, first, second)
+			},
+			wantCode: codes.FailedPrecondition,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Unix(1000, 0)
+			bq := newBuildQueueForRestoreTest(t, &now, []uint32{0})
+			err := bq.RestoreState(tc.build())
+			require.Equal(t, tc.wantCode, status.Code(err), "%v", err)
+
+			// Validate that RestoreState did not partially mutate the queue
+			// before failing.
+			listResp, err := bq.ListOperations(context.Background(), &buildqueuestate.ListOperationsRequest{PageSize: 10})
+			require.NoError(t, err)
+			require.Empty(t, listResp.Operations)
+		})
+	}
+}
+
+func workerMetricsForRestoreTest(t *testing.T, instanceName string, sizeClass uint32) (created, terminating, removed float64) {
+	t.Helper()
+	families, err := prometheus.DefaultGatherer.Gather()
+	require.NoError(t, err)
+	for _, family := range families {
+		for _, metric := range family.Metric {
+			labels := map[string]string{}
+			for _, label := range metric.Label {
+				labels[label.GetName()] = label.GetValue()
+			}
+			if labels["instance_name_prefix"] != instanceName || labels["size_class"] != strconv.FormatUint(uint64(sizeClass), 10) {
+				continue
+			}
+			switch family.GetName() {
+			case "buildbarn_builder_in_memory_build_queue_workers_created_total":
+				created += metric.GetCounter().GetValue()
+			case "buildbarn_builder_in_memory_build_queue_workers_terminating_total":
+				terminating += metric.GetCounter().GetValue()
+			case "buildbarn_builder_in_memory_build_queue_workers_removed_total":
+				removed += metric.GetCounter().GetValue()
+			}
+		}
+	}
+	return created, terminating, removed
+}
+
+func TestInMemoryBuildQueueRestoreWorkerRemovalMetricsBalanced(t *testing.T) {
+	// Every worker registered in scq.workers during RestoreState increments
+	// workers_created_total; removing it (either on adoption timeout or
+	// after completing a task from a removed size class) must keep
+	// workers_created_total == workers_terminating_total == workers_removed_total.
+	t.Run("UnadoptedWorkerTimeout", func(t *testing.T) {
+		now := time.Unix(1000, 0)
+		task := snapshotTaskForRestoreTest(remoteexecution.ExecutionStage_EXECUTING)
+		bq, instanceName := restoreTaskForMetricsTest(t, &now, []uint32{2}, 2, task)
+		now = now.Add(16 * time.Second)
+		bq.ForceCleanup()
+		created, terminating, removed := workerMetricsForRestoreTest(t, instanceName, 2)
+		require.Equal(t, float64(1), created)
+		require.Equal(t, float64(1), terminating)
+		require.Equal(t, float64(1), removed)
+	})
+
+	t.Run("RemovedSizeClassWorkerCompletion", func(t *testing.T) {
+		now := time.Unix(1000, 0)
+		task := snapshotTaskForRestoreTest(remoteexecution.ExecutionStage_EXECUTING)
+		bq, instanceName := restoreTaskForMetricsTest(t, &now, []uint32{2}, 4, task)
+		_, err := bq.Synchronize(context.Background(), &remoteworker.SynchronizeRequest{
+			InstanceNamePrefix: instanceName,
+			Platform:           platformForTesting,
+			SizeClass:          4,
+			WorkerId:           task.ExecutingWorkerId,
+			PreferBeingIdle:    true,
+			CurrentState: &remoteworker.CurrentState{
+				WorkerState: &remoteworker.CurrentState_Executing_{
+					Executing: &remoteworker.CurrentState_Executing{
+						ActionDigest: task.DesiredState.ActionDigest,
+						ExecutionState: &remoteworker.CurrentState_Executing_Completed{
+							Completed: &remoteexecution.ExecuteResponse{Result: &remoteexecution.ActionResult{}},
+						},
+					},
+				},
+			},
+		})
+		require.NoError(t, err)
+		created, terminating, removed := workerMetricsForRestoreTest(t, instanceName, 2)
+		require.Equal(t, float64(1), created)
+		require.Equal(t, float64(1), terminating)
+		require.Equal(t, float64(1), removed)
+	})
+}

@@ -918,6 +918,8 @@ func (bq *InMemoryBuildQueue) Synchronize(ctx context.Context, request *remotewo
 		// A worker registered in a removed size class may finish its old
 		// action, but must not receive work from a differently sized queue.
 		if w.synchronizationSizeClass != scq.sizeClass && w.currentTask == nil {
+			scq.markWorkerTerminating(w)
+			scq.workersRemovedIdleTotal.Inc()
 			w.clearLastInvocation()
 			delete(scq.workers, workerKey)
 			delete(bq.restoredWorkerQueues, workerRegistrationKey{sizeClassKey, workerKey})
@@ -1859,6 +1861,7 @@ func (scq *sizeClassQueue) removeStaleWorker(bq *InMemoryBuildQueue, workerKey w
 		scq.workersRemovedIdleTotal.Inc()
 	} else if w.unadopted {
 		w.unassignUnadoptedTask(bq, scq)
+		scq.workersRemovedIdleTotal.Inc()
 	} else {
 		scq.workersRemovedExecutingTotal.Inc()
 		t.complete(bq, &remoteexecution.ExecuteResponse{

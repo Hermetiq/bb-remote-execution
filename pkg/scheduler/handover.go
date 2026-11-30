@@ -48,6 +48,9 @@ type HandoverServer struct {
 // and from transferring leadership until the candidate has activated
 // its queue.
 func NewHandoverServer(gate *LeaderGate, coordinatorClient coordinator.CoordinatorClient, peerTimeout time.Duration) *HandoverServer {
+	if peerTimeout <= 0 {
+		peerTimeout = DefaultHandoverPeerTimeout
+	}
 	return &HandoverServer{
 		gate:              gate,
 		coordinatorClient: coordinatorClient,
@@ -71,17 +74,27 @@ func countSnapshotContents(snap *schedulerstate.Snapshot) (tasksCount, operation
 }
 
 // runWithDeadline runs fn, which performs I/O on a handover stream, and
-// stops waiting for it once deadline passes. Upon failure the caller
-// must return from the RPC handler, as that cancels the stream and
-// causes any Send() or Recv() that fn is blocked on to return.
-func runWithDeadline(deadline time.Time, fn func() error) error {
+// stops waiting for it once deadline passes or ctx is canceled. Upon
+// failure the caller must return from the RPC handler, as that cancels
+// the stream and causes any Send() or Recv() that fn is blocked on to
+// return.
+func runWithDeadline(ctx context.Context, deadline time.Time, fn func() error) error {
+	if err := ctx.Err(); err != nil {
+		return util.StatusFromContext(ctx)
+	}
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		return status.Error(codes.DeadlineExceeded, "Handover candidate did not respond in time")
+	}
 	done := make(chan error, 1)
 	go func() { done <- fn() }()
-	timer := time.NewTimer(time.Until(deadline))
+	timer := time.NewTimer(remaining)
 	defer timer.Stop()
 	select {
 	case err := <-done:
 		return err
+	case <-ctx.Done():
+		return util.StatusFromContext(ctx)
 	case <-timer.C:
 		return status.Error(codes.DeadlineExceeded, "Handover candidate did not respond in time")
 	}
@@ -126,8 +139,21 @@ func (s *HandoverServer) TakeOver(stream schedulerhandover.Handover_TakeOverServ
 		}
 	}()
 
-	if err := runWithDeadline(frozenDeadline, func() error {
-		return s.sendSnapshotAndAwaitRestore(stream)
+	// Take and marshal the snapshot synchronously while the queue is
+	// frozen, so AbortHandover can never race with Snapshot() if the
+	// peer timeout expires during stream I/O.
+	snap, err := s.gate.BuildQueue().Snapshot()
+	if err != nil {
+		return util.StatusWrap(err, "Failed to snapshot build queue state")
+	}
+	snapBytes, err := proto.Marshal(snap)
+	if err != nil {
+		return util.StatusWrap(err, "Failed to marshal build queue snapshot")
+	}
+	tasksCount, operationsCount := countSnapshotContents(snap)
+
+	if err := runWithDeadline(stream.Context(), frozenDeadline, func() error {
+		return sendSnapshotAndAwaitRestore(stream, snapBytes, tasksCount, operationsCount)
 	}); err != nil {
 		return err
 	}
@@ -164,7 +190,7 @@ func (s *HandoverServer) TakeOver(stream schedulerhandover.Handover_TakeOverServ
 	// Keep callers parked until the candidate has enabled its restored
 	// queue, but not indefinitely. A lost or late acknowledgement still
 	// retires O: the Lease already belongs to N.
-	return runWithDeadline(time.Now().Add(s.peerTimeout), func() error {
+	return runWithDeadline(stream.Context(), time.Now().Add(s.peerTimeout), func() error {
 		if err := stream.Send(&schedulerhandover.HandoverLeaderToClient{
 			Message: &schedulerhandover.HandoverLeaderToClient_LeadershipTransferred_{
 				LeadershipTransferred: &schedulerhandover.HandoverLeaderToClient_LeadershipTransferred{Epoch: epoch},
@@ -183,20 +209,10 @@ func (s *HandoverServer) TakeOver(stream schedulerhandover.Handover_TakeOverServ
 	})
 }
 
-// sendSnapshotAndAwaitRestore streams a snapshot of the frozen build
-// queue to the candidate, and waits for the candidate to report that
-// it restored the snapshot successfully.
-func (s *HandoverServer) sendSnapshotAndAwaitRestore(stream schedulerhandover.Handover_TakeOverServer) error {
-	snap, err := s.gate.BuildQueue().Snapshot()
-	if err != nil {
-		return util.StatusWrap(err, "Failed to snapshot build queue state")
-	}
-	snapBytes, err := proto.Marshal(snap)
-	if err != nil {
-		return util.StatusWrap(err, "Failed to marshal build queue snapshot")
-	}
-	tasksCount, operationsCount := countSnapshotContents(snap)
-
+// sendSnapshotAndAwaitRestore streams a marshaled snapshot of the frozen
+// build queue to the candidate, and waits for the candidate to report
+// that it restored the snapshot successfully.
+func sendSnapshotAndAwaitRestore(stream schedulerhandover.Handover_TakeOverServer, snapBytes []byte, tasksCount, operationsCount uint32) error {
 	// Always send at least one chunk, so that an empty snapshot is
 	// still terminated by a chunk with IsLast set.
 	for offset := 0; ; offset += snapshotChunkSizeBytes {
@@ -334,7 +350,10 @@ func ExecuteTakeOver(
 		// The old leader may have committed but lost its response. Only a fresh
 		// authoritative read can permit serving the restored snapshot.
 		if coordinatorClient == nil {
-			return status.Errorf(codes.Unavailable, "Failed to confirm leadership transfer: %v", recvErr)
+			if recvErr != nil {
+				return util.StatusWrap(recvErr, "Failed to confirm leadership transfer")
+			}
+			return status.Errorf(codes.Unavailable, "Leader did not confirm leadership transfer past epoch %d", leaseEpoch)
 		}
 		resolveCtx, resolveCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		current, resolveErr := coordinatorClient.GetLeadership(resolveCtx, &coordinator.GetLeadershipRequest{})
@@ -472,7 +491,11 @@ func RunCoordinatorLoop(
 				}
 				// The handover server releases parked calls after N acknowledges
 				// activation. A Watch update must not release them prematurely.
-				if gate.Role() != GateRoleHandingOver && gate.Role() != GateRoleRetired {
+				switch gate.Role() {
+				case GateRoleHandingOver:
+				case GateRoleRetired:
+					gate.UpdateRetiredLeader(resp.GetLeader())
+				default:
 					gate.SetFollower(resp.GetLeader())
 					markReady()
 				}

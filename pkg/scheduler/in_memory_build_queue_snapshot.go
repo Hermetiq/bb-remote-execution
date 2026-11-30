@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"encoding/json"
+	"slices"
 	"sort"
 	"time"
 
@@ -184,6 +185,137 @@ func lowestOperationName(t *task) string {
 	return lowest
 }
 
+// validateSnapshotForRestore checks every snapshot invariant before
+// RestoreState mutates bq, so malformed or conflicting snapshots are
+// rejected cleanly without panicking or leaving partial state behind.
+func (bq *InMemoryBuildQueue) validateSnapshotForRestore(snap *schedulerstate.Snapshot) error {
+	seenOpNames := map[string]struct{}{}
+	seenInFlightDigests := map[digest.Digest]struct{}{}
+	seenExecutingWorkers := map[workerRegistrationKey]struct{}{}
+
+	for _, snapPQ := range snap.PlatformQueues {
+		platformKey, err := newPlatformKeyFromName(&buildqueuestate.PlatformQueueName{
+			InstanceNamePrefix: snapPQ.InstanceNamePrefix,
+			Platform:           snapPQ.Platform,
+		})
+		if err != nil {
+			return util.StatusWrap(err, "Failed to restore platform queue key")
+		}
+
+		var existingPQ *platformQueue
+		if pqIndex := bq.platformQueuesTrie.GetExact(platformKey); pqIndex >= 0 {
+			existingPQ = bq.platformQueues[pqIndex]
+		}
+
+		for _, snapSCQ := range snapPQ.SizeClassQueues {
+			targetSizeClass := snapSCQ.SizeClass
+			scKey := sizeClassKey{
+				platformKey: platformKey,
+				sizeClass:   snapSCQ.SizeClass,
+			}
+			if _, ok := bq.sizeClassQueues[scKey]; !ok && existingPQ != nil &&
+				len(existingPQ.sizeClassQueues) > 0 &&
+				!existingPQ.sizeClassQueues[len(existingPQ.sizeClassQueues)-1].mayBeRemoved {
+				targetSizeClass = existingPQ.sizeClassQueues[len(existingPQ.sizeClassQueues)-1].sizeClass
+			}
+			targetSCKey := sizeClassKey{
+				platformKey: platformKey,
+				sizeClass:   targetSizeClass,
+			}
+
+			if targetSizeClass == snapSCQ.SizeClass {
+				for _, drain := range snapSCQ.Drains {
+					if drain == nil {
+						return status.Error(codes.InvalidArgument, "Drain snapshot must not be nil")
+					}
+					if _, err := json.Marshal(drain.WorkerIdPattern); err != nil {
+						return util.StatusWrap(err, "Failed to marshal drain worker ID pattern")
+					}
+				}
+			}
+
+			for _, snapTask := range snapSCQ.Tasks {
+				if snapTask == nil {
+					return status.Error(codes.InvalidArgument, "Task snapshot must not be nil")
+				}
+				if len(snapTask.Operations) == 0 {
+					return status.Error(codes.InvalidArgument, "Task snapshot must contain at least one operation")
+				}
+				instanceName, err := digest.NewInstanceName(snapTask.InstanceName)
+				if err != nil {
+					return util.StatusWrapf(err, "Invalid instance name %#v in task snapshot", snapTask.InstanceName)
+				}
+				digestFunction, err := instanceName.GetDigestFunction(
+					snapTask.DesiredState.GetDigestFunction(),
+					len(snapTask.DesiredState.GetActionDigest().GetHash()),
+				)
+				if err != nil {
+					return util.StatusWrap(err, "Invalid digest function in task snapshot")
+				}
+				actionDigest, err := digestFunction.NewDigestFromProto(snapTask.DesiredState.GetActionDigest())
+				if err != nil {
+					return util.StatusWrap(err, "Invalid action digest in task snapshot")
+				}
+
+				switch snapTask.Stage {
+				case remoteexecution.ExecutionStage_QUEUED, remoteexecution.ExecutionStage_EXECUTING:
+					if snapTask.DesiredState == nil || snapTask.DesiredState.Action == nil {
+						return status.Errorf(codes.InvalidArgument, "Task snapshot in stage %s must include DesiredState.Action", snapTask.Stage)
+					}
+					if !snapTask.DesiredState.Action.GetDoNotCache() {
+						if _, dup := seenInFlightDigests[actionDigest]; dup {
+							return status.Errorf(codes.FailedPrecondition, "Snapshot contains duplicate in-flight cacheable action %s", actionDigest)
+						}
+						seenInFlightDigests[actionDigest] = struct{}{}
+					}
+					if snapTask.Stage == remoteexecution.ExecutionStage_EXECUTING {
+						wKey := newWorkerKey(snapTask.ExecutingWorkerId)
+						regKey := workerRegistrationKey{sizeClassKey: targetSCKey, workerKey: wKey}
+						if _, exists := seenExecutingWorkers[regKey]; exists {
+							return status.Errorf(codes.FailedPrecondition, "Cannot restore worker %s from multiple size classes into size class %d", wKey, targetSizeClass)
+						}
+						seenExecutingWorkers[regKey] = struct{}{}
+					}
+				case remoteexecution.ExecutionStage_COMPLETED:
+					if snapTask.ExecuteResponse == nil {
+						return status.Error(codes.InvalidArgument, "Completed task snapshot must include ExecuteResponse")
+					}
+				default:
+					return status.Errorf(codes.InvalidArgument, "Unsupported task stage %v in snapshot", snapTask.Stage)
+				}
+
+				taskInvKeys := make([][]scheduler_invocation.Key, 0, len(snapTask.Operations))
+				for _, snapOp := range snapTask.Operations {
+					if snapOp == nil || snapOp.Name == "" {
+						return status.Error(codes.InvalidArgument, "Operation snapshot must have a non-empty name")
+					}
+					if _, dup := seenOpNames[snapOp.Name]; dup {
+						return status.Errorf(codes.FailedPrecondition, "Snapshot contains duplicate operation name %#v", snapOp.Name)
+					}
+					seenOpNames[snapOp.Name] = struct{}{}
+
+					invKeys := make([]scheduler_invocation.Key, 0, len(snapOp.InvocationIds))
+					for _, id := range snapOp.InvocationIds {
+						invKey, err := scheduler_invocation.NewKey(id)
+						if err != nil {
+							return util.StatusWrap(err, "Invalid invocation ID in operation snapshot")
+						}
+						invKeys = append(invKeys, invKey)
+					}
+					for _, existing := range taskInvKeys {
+						if slices.Equal(existing, invKeys) {
+							return status.Errorf(codes.FailedPrecondition, "Task snapshot contains multiple operations with the same invocation path for operation %#v", snapOp.Name)
+						}
+					}
+					taskInvKeys = append(taskInvKeys, invKeys)
+				}
+			}
+		}
+	}
+
+	return nil
+}
+
 // RestoreState populates InMemoryBuildQueue from a handover Snapshot.
 // Predeclared platform queues already registered on bq retain their
 // configured parameters, while dynamically registered queues and tasks
@@ -208,6 +340,10 @@ func (bq *InMemoryBuildQueue) RestoreState(snap *schedulerstate.Snapshot) error 
 		if len(scq.workers) > 0 {
 			return status.Error(codes.FailedPrecondition, "Cannot restore a snapshot into a build queue that already contains workers")
 		}
+	}
+
+	if err := bq.validateSnapshotForRestore(snap); err != nil {
+		return err
 	}
 
 	if snap.PlatformQueueAbsenceHardFailureTime != nil {

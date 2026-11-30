@@ -595,3 +595,257 @@ func TestCoordinatorLoopRateLimitsShutdownHandoverRequests(t *testing.T) {
 	require.GreaterOrEqual(t, requests, int32(1))
 	require.LessOrEqual(t, requests, int32(3))
 }
+
+func TestNewHandoverServerDefaultsNonPositivePeerTimeout(t *testing.T) {
+	// Passing peerTimeout <= 0 must fall back to DefaultHandoverPeerTimeout
+	// instead of creating an already-expired deadline on every TakeOver.
+	qO := newHandoverTestQueue()
+	restoreHandoverTestOperation(t, qO)
+	gateO := scheduler.NewLeaderGate(qO, nil, scheduler.GateRoleLeader, handoverTestEndpoints("old"))
+	connO := testGRPCConnection(t, func(server *grpc.Server) {
+		schedulerhandover.RegisterHandoverServer(server, scheduler.NewHandoverServer(gateO, nil, 0))
+	})
+
+	qN := newHandoverTestQueue()
+	gateN := scheduler.NewLeaderGate(qN, nil, scheduler.GateRoleFollower, handoverTestEndpoints("old"))
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	require.NoError(t, scheduler.ExecuteTakeOver(
+		ctx,
+		gateN,
+		func(string) (grpc.ClientConnInterface, error) { return connO, nil },
+		nil,
+		handoverTestEndpoints("new"),
+		handoverTestEndpoints("old"),
+		7,
+	))
+	require.Equal(t, scheduler.GateRoleLeader, gateN.Role())
+	require.Equal(t, scheduler.GateRoleRetired, gateO.Role())
+}
+
+type blockingFinalExecutionStream struct {
+	grpc.ServerStream
+	ctx           context.Context
+	finalStarted  chan struct{}
+	releaseFinal  chan struct{}
+	mu            sync.Mutex
+	receivedCount int
+	doneCount     int
+}
+
+func (s *blockingFinalExecutionStream) Context() context.Context { return s.ctx }
+func (s *blockingFinalExecutionStream) Send(op *longrunningpb.Operation) error {
+	if op.GetDone() {
+		close(s.finalStarted)
+		<-s.releaseFinal
+	}
+	s.mu.Lock()
+	s.receivedCount++
+	if op.GetDone() {
+		s.doneCount++
+	}
+	s.mu.Unlock()
+	return nil
+}
+
+func TestLeaderGateDoesNotSendDuplicateFinalResponseOnHandover(t *testing.T) {
+	// If a handover interrupts a local WaitExecution right while its final
+	// (Done: true) response is in flight on the stream, the gate must not
+	// relay a second final response after the handover completes.
+	q := newHandoverTestQueue()
+	snap := handoverTestSnapshot()
+	snap.PlatformQueues[0].SizeClassQueues[0].Tasks[0].Stage = remoteexecution.ExecutionStage_COMPLETED
+	snap.PlatformQueues[0].SizeClassQueues[0].Tasks[0].DesiredState.Action = nil
+	snap.PlatformQueues[0].SizeClassQueues[0].Tasks[0].ExecuteResponse = &remoteexecution.ExecuteResponse{
+		Result: &remoteexecution.ActionResult{ExitCode: 0},
+	}
+	require.NoError(t, q.RestoreState(snap))
+
+	gate := scheduler.NewLeaderGate(q, nil, scheduler.GateRoleLeader, handoverTestEndpoints("old"))
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	stream := &blockingFinalExecutionStream{
+		ctx:          ctx,
+		finalStarted: make(chan struct{}),
+		releaseFinal: make(chan struct{}),
+	}
+	callResult := make(chan error, 1)
+	go func() {
+		callResult <- gate.WaitExecution(&remoteexecution.WaitExecutionRequest{Name: "operation"}, stream)
+	}()
+
+	select {
+	case <-stream.finalStarted:
+	case <-ctx.Done():
+		t.Fatal("final Send did not start")
+	}
+
+	// Quiesce the queue while the final Send is still blocked on flow control.
+	require.NoError(t, gate.BeginHandoverContext(ctx))
+	// Now let the final Send complete successfully before releasing parked callers.
+	close(stream.releaseFinal)
+	gate.AbortHandover()
+
+	select {
+	case err := <-callResult:
+		require.NoError(t, err)
+	case <-ctx.Done():
+		t.Fatal("WaitExecution did not return")
+	}
+
+	stream.mu.Lock()
+	defer stream.mu.Unlock()
+	require.Equal(t, 1, stream.doneCount, "final Done Operation must be delivered at most once")
+}
+
+func TestLeaderGateDialerDoesNotHoldGateLock(t *testing.T) {
+	// Dialing a peer endpoint must not hold g.mu, so concurrent Role() or
+	// state transitions do not stall behind slow TLS/DNS initialization,
+	// and concurrent dials for the same endpoint coalesce into one call.
+	dialStarted := make(chan struct{})
+	releaseDial := make(chan struct{})
+	var dialCount atomic.Int32
+	var startOnce sync.Once
+
+	leader := handoverTestEndpoints("leader")
+	backendConn := testGRPCConnection(t, func(server *grpc.Server) {
+		buildqueuestate.RegisterBuildQueueStateServer(server, newHandoverTestQueue())
+	})
+	gate := scheduler.NewLeaderGate(
+		newHandoverTestQueue(),
+		func(string) (grpc.ClientConnInterface, error) {
+			dialCount.Add(1)
+			startOnce.Do(func() { close(dialStarted) })
+			<-releaseDial
+			return backendConn, nil
+		},
+		scheduler.GateRoleFollower,
+		leader,
+	)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := gate.ListPlatformQueues(ctx, nil)
+			errs <- err
+		}()
+	}
+
+	select {
+	case <-dialStarted:
+	case <-ctx.Done():
+		t.Fatal("dialer was not invoked")
+	}
+
+	// Reading Role() must not block while dialer is in progress.
+	roleDone := make(chan scheduler.GateRole, 1)
+	go func() { roleDone <- gate.Role() }()
+	select {
+	case role := <-roleDone:
+		require.Equal(t, scheduler.GateRoleFollower, role)
+	case <-time.After(time.Second):
+		t.Fatal("Role() blocked on in-flight dialer")
+	}
+
+	close(releaseDial)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		require.NoError(t, err)
+	}
+	require.EqualValues(t, 1, dialCount.Load(), "concurrent dials to the same endpoint must coalesce")
+}
+
+func TestCoordinatorLoopUpdatesRetiredLeaderOnChainedHandover(t *testing.T) {
+	// If a retired scheduler (O -> N1) learns via Watch that leadership has
+	// moved again (N1 -> N2), it must stay Retired while forwarding any
+	// remaining callers to N2 rather than dead N1.
+	self := handoverTestEndpoints("old")
+	first := handoverTestEndpoints("first")
+	second := handoverTestEndpoints("second")
+
+	qSecond := newHandoverTestQueue()
+	restoreHandoverTestOperation(t, qSecond)
+	secondConn := testGRPCConnection(t, func(server *grpc.Server) {
+		buildqueuestate.RegisterBuildQueueStateServer(server, qSecond)
+	})
+
+	sendSecondLeader := make(chan struct{})
+	secondLeaderSent := make(chan struct{})
+	coordConn := testGRPCConnection(t, func(server *grpc.Server) {
+		coordinator.RegisterCoordinatorServer(server, &coordinatorTestServer{watch: func(_ *coordinator.WatchRequest, stream coordinator.Coordinator_WatchServer) error {
+			if err := stream.Send(&coordinator.WatchResponse{Role: coordinator.Role_LEADER, Leader: self, LeaseEpoch: 1}); err != nil {
+				return err
+			}
+			select {
+			case <-sendSecondLeader:
+			case <-stream.Context().Done():
+				return stream.Context().Err()
+			}
+			if err := stream.Send(&coordinator.WatchResponse{Role: coordinator.Role_FOLLOWER, Leader: second, LeaseEpoch: 3}); err != nil {
+				return err
+			}
+			close(secondLeaderSent)
+			<-stream.Context().Done()
+			return stream.Context().Err()
+		}})
+	})
+
+	gate := scheduler.NewLeaderGate(
+		newHandoverTestQueue(),
+		func(endpoint string) (grpc.ClientConnInterface, error) {
+			if endpoint == second.GetStateEndpoint() {
+				return secondConn, nil
+			}
+			return nil, status.Errorf(codes.Unavailable, "unexpected endpoint %s", endpoint)
+		},
+		scheduler.GateRoleFollower,
+		nil,
+	)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ready := make(chan struct{})
+	loopDone := make(chan error, 1)
+	go func() {
+		loopDone <- scheduler.RunCoordinatorLoop(ctx, gate, nil, coordinator.NewCoordinatorClient(coordConn), self, time.Second, func() { close(ready) }, nil)
+	}()
+
+	select {
+	case <-ready:
+	case <-time.After(5 * time.Second):
+		t.Fatal("scheduler did not become ready")
+	}
+
+	require.NoError(t, gate.BeginHandover())
+	gate.CommitHandover(first)
+	require.Equal(t, scheduler.GateRoleRetired, gate.Role())
+
+	close(sendSecondLeader)
+	select {
+	case <-secondLeaderSent:
+	case <-time.After(5 * time.Second):
+		t.Fatal("second leader Watch update not sent")
+	}
+
+	require.Eventually(t, func() bool {
+		resp, err := gate.GetOperation(ctx, &buildqueuestate.GetOperationRequest{OperationName: "operation"})
+		return err == nil && resp.GetOperation() != nil
+	}, 5*time.Second, time.Millisecond)
+	require.Equal(t, scheduler.GateRoleRetired, gate.Role())
+
+	cancel()
+	select {
+	case err := <-loopDone:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("coordinator loop did not exit")
+	}
+}

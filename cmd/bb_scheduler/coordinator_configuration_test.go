@@ -2,6 +2,7 @@ package main
 
 import (
 	"testing"
+	"time"
 
 	"github.com/buildbarn/bb-remote-execution/pkg/proto/configuration/bb_scheduler"
 	"github.com/buildbarn/bb-storage/pkg/proto/configuration/grpc"
@@ -10,6 +11,7 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/durationpb"
 )
 
 func TestValidateCoordinatorConfiguration(t *testing.T) {
@@ -84,6 +86,27 @@ func TestValidateCoordinatorConfiguration(t *testing.T) {
 			testutil.RequireEqualStatus(
 				t,
 				status.Error(codes.InvalidArgument, "No coordinator "+name+" provided"),
+				validateCoordinatorConfiguration(&bb_scheduler.ApplicationConfiguration{
+					Coordinator:         coordinator,
+					HandoverGrpcServers: handoverGrpcServers,
+				}),
+			)
+		})
+	}
+
+	for name, setNegative := range map[string]func(*bb_scheduler.CoordinatorConfiguration){
+		"adoption_window": func(c *bb_scheduler.CoordinatorConfiguration) { c.AdoptionWindow = durationpb.New(-time.Second) },
+		"recovered_operation_grace_period": func(c *bb_scheduler.CoordinatorConfiguration) {
+			c.RecoveredOperationGracePeriod = durationpb.New(-time.Second)
+		},
+		"relay_drain_period": func(c *bb_scheduler.CoordinatorConfiguration) { c.RelayDrainPeriod = durationpb.New(-time.Second) },
+	} {
+		t.Run("Negative_"+name, func(t *testing.T) {
+			coordinator := validCoordinator()
+			setNegative(coordinator)
+			testutil.RequireEqualStatus(
+				t,
+				status.Error(codes.InvalidArgument, "Coordinator "+name+" must not be negative"),
 				validateCoordinatorConfiguration(&bb_scheduler.ApplicationConfiguration{
 					Coordinator:         coordinator,
 					HandoverGrpcServers: handoverGrpcServers,
