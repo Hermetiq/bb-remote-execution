@@ -41,7 +41,7 @@ func (s *drainingExecutionBackend) Execute(_ *remoteexecution.ExecuteRequest, st
 	}
 }
 
-func (s *drainingExecutionBackend) WaitExecution(_ *remoteexecution.WaitExecutionRequest, stream remoteexecution.Execution_WaitExecutionServer) error {
+func (*drainingExecutionBackend) WaitExecution(_ *remoteexecution.WaitExecutionRequest, stream remoteexecution.Execution_WaitExecutionServer) error {
 	return stream.Send(&longrunningpb.Operation{Name: "outbound-client-alive", Done: true})
 }
 

@@ -66,8 +66,9 @@ message TaskSnapshot {
   google.protobuf.Duration fallback_execution_timeout = 13;
   optional bool retry_on_largest_size_class = 14;
 
-  // The worker may still be executing in a size class removed by the successor's
-  // configuration. Keep its registration address across subsequent handovers.
+  // The worker may still be executing in a size class removed by the
+  // successor's configuration. Keep its registration address across subsequent
+  // handovers.
   optional uint32 executing_worker_size_class = 15;
 }
 

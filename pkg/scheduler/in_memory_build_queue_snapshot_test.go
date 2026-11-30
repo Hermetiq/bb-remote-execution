@@ -40,7 +40,8 @@ func newBuildQueueForRestoreTest(t *testing.T, now *time.Time, sizeClasses []uin
 	bq := scheduler.NewInMemoryBuildQueue(nil, clock, nil, &buildQueueConfigurationForTesting, nil,
 		allowAllAuthorizer, allowAllAuthorizer, allowAllAuthorizer, allowAllAuthorizer)
 	require.NoError(t, bq.RegisterPredeclaredPlatformQueue(
-		util.Must(digest.NewInstanceName("main")), platformForTesting, nil, 0, 0, sizeClasses))
+		util.Must(digest.NewInstanceName("main")), platformForTesting, nil, 0, 0, sizeClasses,
+	))
 	return bq
 }
 
@@ -114,7 +115,8 @@ func restoreTaskForMetricsTest(t *testing.T, now *time.Time, sizeClasses []uint3
 	instanceName := "restore-metrics/" + uuid.NewString()
 	bq := newBuildQueueForRestoreTest(t, now, sizeClasses)
 	require.NoError(t, bq.RegisterPredeclaredPlatformQueue(
-		util.Must(digest.NewInstanceName(instanceName)), platformForTesting, nil, 0, 0, sizeClasses))
+		util.Must(digest.NewInstanceName(instanceName)), platformForTesting, nil, 0, 0, sizeClasses,
+	))
 	task.InstanceName = instanceName
 	snapshot := snapshotForRestoreTest(oldSizeClass, task)
 	snapshot.PlatformQueues[0].InstanceNamePrefix = instanceName

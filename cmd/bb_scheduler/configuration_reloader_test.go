@@ -280,5 +280,4 @@ func TestConfigurationReloader(t *testing.T) {
 		require.Len(t, f.reconciler.calls, 1)
 		requireInstalledActionRouter(t, f.actionRouter, "updated")
 	})
-
 }
