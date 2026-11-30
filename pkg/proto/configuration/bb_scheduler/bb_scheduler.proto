@@ -199,6 +199,17 @@ message ApplicationConfiguration {
   // Optional: Configuration for coordinated leader election and
   // zero-downtime state handover.
   CoordinatorConfiguration coordinator = 27;
+
+  // Optional: Read Action messages from a legacy, unchunked CAS that does
+  // not advertise RepMaxCDC capabilities. This uses the ordinary REv2
+  // BatchReadBlobs API and preserves the configured storage decorators.
+  // Action reads use IDENTITY compression even if enable_compression is
+  // set on a gRPC backend, avoiding CDC-only capability negotiation.
+  // Configure exactly one of this field and content_addressable_storage.
+  // Existing workers and storage servers do not need to support CDC when
+  // using this option.
+  buildbarn.configuration.blobstore.BlobAccessConfiguration
+      legacy_content_addressable_storage = 28;
 }
 
 message CoordinatorConfiguration {

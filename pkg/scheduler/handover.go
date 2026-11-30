@@ -304,6 +304,9 @@ func ExecuteTakeOver(
 // RunCoordinatorLoop watches role updates from coordinatorClient, drives
 // pull and push handovers on gate, invokes onReady once the initial role
 // is established, and drains open relays upon ctx cancellation (SIGTERM).
+// onDrain is called after leadership has been handed off, using the relay
+// deadline. It must stop admission of new RPCs while preserving existing
+// streams and the coordinator/peer connections needed to finish them.
 func RunCoordinatorLoop(
 	ctx context.Context,
 	gate *LeaderGate,
@@ -312,6 +315,7 @@ func RunCoordinatorLoop(
 	selfEndpoints *schedulerhandover.LeaderEndpoints,
 	relayDrainPeriod time.Duration,
 	onReady func(),
+	onDrain func(context.Context) error,
 ) error {
 	// Keep the role watch alive through SIGTERM handover and relay draining.
 	// The coordinator is a dependency and remains running until we return.
@@ -348,7 +352,7 @@ func RunCoordinatorLoop(
 	startDrain := func() {
 		done := make(chan error, 1)
 		shutdownResult = done
-		go func() { done <- drainScheduler(gate, coordinatorClient, selfEndpoints, relayDrainPeriod) }()
+		go func() { done <- drainScheduler(gate, coordinatorClient, selfEndpoints, relayDrainPeriod, onDrain) }()
 	}
 	markReady := func() {
 		if !ready && !shuttingDown {
@@ -437,7 +441,7 @@ func RunCoordinatorLoop(
 	}
 }
 
-func drainScheduler(gate *LeaderGate, client coordinator.CoordinatorClient, self *schedulerhandover.LeaderEndpoints, period time.Duration) error {
+func drainScheduler(gate *LeaderGate, client coordinator.CoordinatorClient, self *schedulerhandover.LeaderEndpoints, period time.Duration, onDrain func(context.Context) error) error {
 	if period <= 0 {
 		period = 29 * time.Minute
 	}
@@ -460,6 +464,11 @@ func drainScheduler(gate *LeaderGate, client coordinator.CoordinatorClient, self
 		case <-ctx.Done():
 			return nil
 		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	if onDrain != nil {
+		if err := onDrain(ctx); err != nil {
+			log.Printf("gRPC relay drain did not complete: %v", err)
 		}
 	}
 	if err := gate.WaitForRelays(ctx); err != nil {

@@ -2630,6 +2630,11 @@ type task struct {
 	// obtain Prometheus metrics.
 	currentStageStartTime time.Time
 
+	// Whether this scheduler has counted the task as scheduled without
+	// observing its execution finishing yet. Restored tasks are counted
+	// once, including when an unadopted worker causes them to be requeued.
+	scheduledCounterRegistered bool
+
 	// The worker that is currently executing the task. The
 	// retryCount specifies how many additional times the operation
 	// was provided to the worker. This counter may be non-zero in
@@ -2911,14 +2916,24 @@ func (t *task) complete(bq *InMemoryBuildQueue, executeResponse *remoteexecution
 	}
 }
 
-// registerQueuedStageStarted updates Prometheus metrics related to the
-// task entering the QUEUED stage.
-func (t *task) registerQueuedStageStarted(bq *InMemoryBuildQueue, tasksScheduledCounterVec *tasksScheduledCounterVec) {
+// registerScheduled counts outstanding work without changing its stage or
+// timestamps. Autoscalers subtract finished executions from this counter.
+func (t *task) registerScheduled(tasksScheduledCounterVec *tasksScheduledCounterVec) {
+	if t.scheduledCounterRegistered {
+		return
+	}
 	if t.desiredState.Action.DoNotCache {
 		tasksScheduledCounterVec.doNotCacheTrue.Inc()
 	} else {
 		tasksScheduledCounterVec.doNotCacheFalse.Inc()
 	}
+	t.scheduledCounterRegistered = true
+}
+
+// registerQueuedStageStarted updates Prometheus metrics related to the
+// task entering the QUEUED stage.
+func (t *task) registerQueuedStageStarted(bq *InMemoryBuildQueue, tasksScheduledCounterVec *tasksScheduledCounterVec) {
+	t.registerScheduled(tasksScheduledCounterVec)
 	t.currentStageStartTime = bq.now
 }
 
@@ -2936,6 +2951,7 @@ func (t *task) registerExecutingStageFinished(bq *InMemoryBuildQueue, result, gr
 	scq := t.getCurrentSizeClassQueue()
 	scq.tasksExecutingDurationSeconds.WithLabelValues(result, grpcCode).Observe(bq.now.Sub(t.currentStageStartTime).Seconds())
 	scq.tasksExecutingRetries.WithLabelValues(result, grpcCode).Observe(float64(t.retryCount))
+	t.scheduledCounterRegistered = false
 	t.currentStageStartTime = bq.now
 }
 

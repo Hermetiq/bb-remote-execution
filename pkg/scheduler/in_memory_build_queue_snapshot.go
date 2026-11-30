@@ -345,6 +345,7 @@ func (bq *InMemoryBuildQueue) RestoreState(snap *schedulerstate.Snapshot) error 
 
 				switch snapTask.Stage {
 				case remoteexecution.ExecutionStage_QUEUED:
+					t.registerScheduled(&scq.tasksScheduledQueue)
 					t.stageChangeWakeup = make(chan struct{})
 					t.initialSizeClassLearner = learner
 					if !t.desiredState.Action.GetDoNotCache() {
@@ -355,6 +356,7 @@ func (bq *InMemoryBuildQueue) RestoreState(snap *schedulerstate.Snapshot) error 
 					}
 
 				case remoteexecution.ExecutionStage_EXECUTING:
+					t.registerScheduled(&scq.tasksScheduledWorker)
 					t.stageChangeWakeup = make(chan struct{})
 					t.initialSizeClassLearner = learner
 					if !t.desiredState.Action.GetDoNotCache() {

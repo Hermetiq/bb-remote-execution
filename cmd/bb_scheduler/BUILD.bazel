@@ -7,8 +7,10 @@ load("@rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
 go_library(
     name = "bb_scheduler_lib",
     srcs = [
+        "action_reader.go",
         "build_queue_state_service.go",
         "configuration_reloader.go",
+        "grpc_drain.go",
         "main.go",
     ],
     # keep
@@ -48,6 +50,7 @@ go_library(
         "@com_github_buildbarn_bb_storage//pkg/builder",
         "@com_github_buildbarn_bb_storage//pkg/capabilities",
         "@com_github_buildbarn_bb_storage//pkg/cas",
+        "@com_github_buildbarn_bb_storage//pkg/cas/reader",
         "@com_github_buildbarn_bb_storage//pkg/clock",
         "@com_github_buildbarn_bb_storage//pkg/digest",
         "@com_github_buildbarn_bb_storage//pkg/global",
@@ -138,11 +141,16 @@ container_push_official(
 
 go_test(
     name = "bb_scheduler_test",
-    srcs = ["configuration_reloader_test.go"],
+    srcs = [
+        "action_reader_test.go",
+        "configuration_reloader_test.go",
+        "grpc_drain_test.go",
+    ],
     embed = [":bb_scheduler_lib"],
     deps = [
         "//pkg/proto/configuration/bb_scheduler",
         "//pkg/proto/configuration/scheduler",
+        "//pkg/proto/schedulerhandover",
         "//pkg/scheduler",
         "//pkg/scheduler/initialsizeclass",
         "//pkg/scheduler/invocation",
@@ -150,10 +158,20 @@ go_test(
         "//pkg/scheduler/routing",
         "@bazel_remote_apis//build/bazel/remote/execution/v2:remote_execution_go_proto",
         "@com_github_buildbarn_bb_storage//pkg/digest",
+        "@com_github_buildbarn_bb_storage//pkg/program",
+        "@com_github_buildbarn_bb_storage//pkg/proto/configuration/blobstore",
+        "@com_github_buildbarn_bb_storage//pkg/proto/configuration/grpc",
         "@com_github_buildbarn_bb_storage//pkg/testutil",
         "@com_github_stretchr_testify//require",
+        "@com_google_cloud_go_longrunning//autogen/longrunningpb",
+        "@org_golang_google_genproto_googleapis_rpc//errdetails",
+        "@org_golang_google_grpc//:grpc",
         "@org_golang_google_grpc//codes",
+        "@org_golang_google_grpc//connectivity",
+        "@org_golang_google_grpc//credentials/insecure",
         "@org_golang_google_grpc//status",
+        "@org_golang_google_grpc//test/bufconn",
+        "@org_golang_google_protobuf//encoding/protojson",
         "@org_golang_google_protobuf//proto",
     ],
 )

@@ -3,6 +3,7 @@ package scheduler_test
 import (
 	"context"
 	"io"
+	"strconv"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/buildbarn/bb-storage/pkg/testutil"
 	"github.com/buildbarn/bb-storage/pkg/util"
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
 
 	"google.golang.org/grpc/codes"
@@ -70,6 +72,204 @@ func snapshotForRestoreTest(sizeClass uint32, tasks ...*schedulerstate.TaskSnaps
 		InstanceNamePrefix: "main", Platform: platformForTesting,
 		SizeClassQueues: []*schedulerstate.SizeClassQueueSnapshot{{SizeClass: sizeClass, Tasks: tasks}},
 	}}}
+}
+
+type restoredTaskMetricTotals struct {
+	scheduled        float64
+	completed        uint64
+	queuedSeconds    float64
+	executingSeconds float64
+}
+
+func taskMetricsForRestoreTest(t *testing.T, instanceName string, sizeClass uint32) restoredTaskMetricTotals {
+	t.Helper()
+	families, err := prometheus.DefaultGatherer.Gather()
+	require.NoError(t, err)
+	var totals restoredTaskMetricTotals
+	for _, family := range families {
+		for _, metric := range family.Metric {
+			labels := map[string]string{}
+			for _, label := range metric.Label {
+				labels[label.GetName()] = label.GetValue()
+			}
+			if labels["instance_name_prefix"] != instanceName || labels["size_class"] != strconv.FormatUint(uint64(sizeClass), 10) {
+				continue
+			}
+			switch family.GetName() {
+			case "buildbarn_builder_in_memory_build_queue_tasks_scheduled_total":
+				totals.scheduled += metric.GetCounter().GetValue()
+			case "buildbarn_builder_in_memory_build_queue_tasks_executing_duration_seconds":
+				totals.completed += metric.GetHistogram().GetSampleCount()
+				totals.executingSeconds += metric.GetHistogram().GetSampleSum()
+			case "buildbarn_builder_in_memory_build_queue_tasks_queued_duration_seconds":
+				totals.queuedSeconds += metric.GetHistogram().GetSampleSum()
+			}
+		}
+	}
+	return totals
+}
+
+func restoreTaskForMetricsTest(t *testing.T, now *time.Time, sizeClasses []uint32, oldSizeClass uint32, task *schedulerstate.TaskSnapshot) (*scheduler.InMemoryBuildQueue, string) {
+	t.Helper()
+	instanceName := "restore-metrics/" + uuid.NewString()
+	bq := newBuildQueueForRestoreTest(t, now, sizeClasses)
+	require.NoError(t, bq.RegisterPredeclaredPlatformQueue(
+		util.Must(digest.NewInstanceName(instanceName)), platformForTesting, nil, 0, 0, sizeClasses))
+	task.InstanceName = instanceName
+	snapshot := snapshotForRestoreTest(oldSizeClass, task)
+	snapshot.PlatformQueues[0].InstanceNamePrefix = instanceName
+	require.NoError(t, bq.RestoreState(snapshot))
+	return bq, instanceName
+}
+
+func TestInMemoryBuildQueueRestoreTaskMetrics(t *testing.T) {
+	for _, stage := range []remoteexecution.ExecutionStage_Value{remoteexecution.ExecutionStage_QUEUED, remoteexecution.ExecutionStage_EXECUTING, remoteexecution.ExecutionStage_COMPLETED} {
+		for _, oldSizeClass := range []uint32{2, 4} {
+			for _, doNotCache := range []bool{false, true} {
+				t.Run(stage.String()+"/size="+strconv.FormatUint(uint64(oldSizeClass), 10)+"/doNotCache="+strconv.FormatBool(doNotCache), func(t *testing.T) {
+					now := time.Unix(1000, 0)
+					task := snapshotTaskForRestoreTest(stage)
+					task.CurrentStageStartTime = timestamppb.New(now.Add(-10 * time.Second))
+					if task.DesiredState.Action != nil {
+						task.DesiredState.Action.DoNotCache = doNotCache
+					}
+					// Deduplicated operations must still count as one task.
+					task.Operations = append(task.Operations, &schedulerstate.OperationSnapshot{
+						Name: "deduplicated", InvocationIds: []*anypb.Any{util.Must(anypb.New(&remoteexecution.RequestMetadata{ToolInvocationId: "other"}))},
+					})
+					bq, instanceName := restoreTaskForMetricsTest(t, &now, []uint32{2}, oldSizeClass, task)
+					wantScheduled := float64(1)
+					if stage == remoteexecution.ExecutionStage_COMPLETED {
+						wantScheduled = 0
+					}
+					require.Equal(t, restoredTaskMetricTotals{scheduled: wantScheduled}, taskMetricsForRestoreTest(t, instanceName, 2))
+					if oldSizeClass != 2 {
+						require.Equal(t, restoredTaskMetricTotals{}, taskMetricsForRestoreTest(t, instanceName, oldSizeClass))
+					}
+					roundTrip, err := bq.Snapshot()
+					require.NoError(t, err)
+					for _, pq := range roundTrip.PlatformQueues {
+						if pq.InstanceNamePrefix == instanceName {
+							testutil.RequireEqualProto(t, task.CurrentStageStartTime, pq.SizeClassQueues[0].Tasks[0].CurrentStageStartTime)
+						}
+					}
+					if stage == remoteexecution.ExecutionStage_COMPLETED {
+						return
+					}
+
+					workerID := task.ExecutingWorkerId
+					workerSizeClass := oldSizeClass
+					if stage == remoteexecution.ExecutionStage_QUEUED {
+						workerID = map[string]string{"id": "new-worker"}
+						workerSizeClass = 2
+						response, err := bq.Synchronize(context.Background(), &remoteworker.SynchronizeRequest{
+							InstanceNamePrefix: instanceName, Platform: platformForTesting, SizeClass: workerSizeClass, WorkerId: workerID,
+							CurrentState: &remoteworker.CurrentState{WorkerState: &remoteworker.CurrentState_Idle{Idle: &emptypb.Empty{}}},
+						})
+						require.NoError(t, err)
+						testutil.RequireEqualProto(t, task.DesiredState.ActionDigest, response.DesiredState.GetExecuting().ActionDigest)
+					}
+					now = now.Add(time.Second)
+					_, err = bq.Synchronize(context.Background(), &remoteworker.SynchronizeRequest{
+						InstanceNamePrefix: instanceName, Platform: platformForTesting, SizeClass: workerSizeClass, WorkerId: workerID, PreferBeingIdle: true,
+						CurrentState: &remoteworker.CurrentState{WorkerState: &remoteworker.CurrentState_Executing_{Executing: &remoteworker.CurrentState_Executing{
+							ActionDigest:   task.DesiredState.ActionDigest,
+							ExecutionState: &remoteworker.CurrentState_Executing_Completed{Completed: &remoteexecution.ExecuteResponse{Result: &remoteexecution.ActionResult{}}},
+						}}},
+					})
+					require.NoError(t, err)
+					want := restoredTaskMetricTotals{scheduled: 1, completed: 1, executingSeconds: 11}
+					if stage == remoteexecution.ExecutionStage_QUEUED {
+						want.queuedSeconds = 10
+						want.executingSeconds = 1
+					}
+					require.Equal(t, want, taskMetricsForRestoreTest(t, instanceName, 2))
+				})
+			}
+		}
+	}
+}
+
+func TestInMemoryBuildQueueRestoreRequeuedTaskMetrics(t *testing.T) {
+	for _, mode := range []string{"idle", "mismatched", "timeout"} {
+		t.Run(mode, func(t *testing.T) {
+			now := time.Unix(1000, 0)
+			task := snapshotTaskForRestoreTest(remoteexecution.ExecutionStage_EXECUTING)
+			bq, instanceName := restoreTaskForMetricsTest(t, &now, []uint32{2}, 4, task)
+			require.Equal(t, restoredTaskMetricTotals{scheduled: 1}, taskMetricsForRestoreTest(t, instanceName, 2))
+			if mode == "timeout" {
+				now = now.Add(16 * time.Second)
+				bq.ForceCleanup()
+			} else {
+				currentState := &remoteworker.CurrentState{WorkerState: &remoteworker.CurrentState_Idle{Idle: &emptypb.Empty{}}}
+				if mode == "mismatched" {
+					currentState.WorkerState = &remoteworker.CurrentState_Executing_{Executing: &remoteworker.CurrentState_Executing{
+						ActionDigest:   &remoteexecution.Digest{Hash: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", SizeBytes: 123},
+						ExecutionState: &remoteworker.CurrentState_Executing_Running{Running: &emptypb.Empty{}},
+					}}
+				}
+				_, err := bq.Synchronize(context.Background(), &remoteworker.SynchronizeRequest{
+					InstanceNamePrefix: instanceName, Platform: platformForTesting, SizeClass: 4, WorkerId: task.ExecutingWorkerId,
+					CurrentState: currentState,
+				})
+				require.NoError(t, err)
+			}
+			// Requeueing retains one outstanding task and does not invent an
+			// execution completion or duration for the unadopted worker.
+			require.Equal(t, restoredTaskMetricTotals{scheduled: 1}, taskMetricsForRestoreTest(t, instanceName, 2))
+			request := &remoteworker.SynchronizeRequest{
+				InstanceNamePrefix: instanceName, Platform: platformForTesting, SizeClass: 2, WorkerId: map[string]string{"id": "new-worker"},
+				CurrentState: &remoteworker.CurrentState{WorkerState: &remoteworker.CurrentState_Idle{Idle: &emptypb.Empty{}}},
+			}
+			response, err := bq.Synchronize(context.Background(), request)
+			require.NoError(t, err)
+			testutil.RequireEqualProto(t, task.DesiredState.ActionDigest, response.DesiredState.GetExecuting().ActionDigest)
+			now = now.Add(time.Second)
+			request.PreferBeingIdle = true
+			request.CurrentState.WorkerState = &remoteworker.CurrentState_Executing_{Executing: &remoteworker.CurrentState_Executing{
+				ActionDigest:   task.DesiredState.ActionDigest,
+				ExecutionState: &remoteworker.CurrentState_Executing_Completed{Completed: &remoteexecution.ExecuteResponse{Result: &remoteexecution.ActionResult{}}},
+			}}
+			_, err = bq.Synchronize(context.Background(), request)
+			require.NoError(t, err)
+			require.Equal(t, restoredTaskMetricTotals{scheduled: 1, completed: 1, executingSeconds: 1}, taskMetricsForRestoreTest(t, instanceName, 2))
+		})
+	}
+}
+
+func TestInMemoryBuildQueueRestoredFallbackTaskMetrics(t *testing.T) {
+	now := time.Unix(1000, 0)
+	task := snapshotTaskForRestoreTest(remoteexecution.ExecutionStage_EXECUTING)
+	task.RetryOnLargestSizeClass = proto.Bool(true)
+	task.FallbackExecutionTimeout = durationpb.New(30 * time.Minute)
+	task.FallbackExpectedDuration = durationpb.New(2 * time.Minute)
+	bq, instanceName := restoreTaskForMetricsTest(t, &now, []uint32{1, 2}, 1, task)
+	now = now.Add(time.Second)
+	_, err := bq.Synchronize(context.Background(), &remoteworker.SynchronizeRequest{
+		InstanceNamePrefix: instanceName, Platform: platformForTesting, SizeClass: 1, WorkerId: task.ExecutingWorkerId, PreferBeingIdle: true,
+		CurrentState: &remoteworker.CurrentState{WorkerState: &remoteworker.CurrentState_Executing_{Executing: &remoteworker.CurrentState_Executing{
+			ActionDigest:   task.DesiredState.ActionDigest,
+			ExecutionState: &remoteworker.CurrentState_Executing_Completed{Completed: &remoteexecution.ExecuteResponse{Status: status.New(codes.DeadlineExceeded, "exploratory timeout").Proto()}},
+		}}},
+	})
+	require.NoError(t, err)
+	require.Equal(t, restoredTaskMetricTotals{scheduled: 1, completed: 1, executingSeconds: 1}, taskMetricsForRestoreTest(t, instanceName, 1))
+	require.Equal(t, restoredTaskMetricTotals{scheduled: 1}, taskMetricsForRestoreTest(t, instanceName, 2))
+	request := &remoteworker.SynchronizeRequest{
+		InstanceNamePrefix: instanceName, Platform: platformForTesting, SizeClass: 2, WorkerId: map[string]string{"id": "large-worker"},
+		CurrentState: &remoteworker.CurrentState{WorkerState: &remoteworker.CurrentState_Idle{Idle: &emptypb.Empty{}}},
+	}
+	_, err = bq.Synchronize(context.Background(), request)
+	require.NoError(t, err)
+	now = now.Add(time.Second)
+	request.PreferBeingIdle = true
+	request.CurrentState.WorkerState = &remoteworker.CurrentState_Executing_{Executing: &remoteworker.CurrentState_Executing{
+		ActionDigest:   task.DesiredState.ActionDigest,
+		ExecutionState: &remoteworker.CurrentState_Executing_Completed{Completed: &remoteexecution.ExecuteResponse{Result: &remoteexecution.ActionResult{}}},
+	}}
+	_, err = bq.Synchronize(context.Background(), request)
+	require.NoError(t, err)
+	require.Equal(t, restoredTaskMetricTotals{scheduled: 1, completed: 1, executingSeconds: 1}, taskMetricsForRestoreTest(t, instanceName, 2))
 }
 
 func TestInMemoryBuildQueueRestoreCompletedSharedInvocationAncestors(t *testing.T) {

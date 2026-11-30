@@ -51,6 +51,7 @@ type ApplicationConfiguration struct {
 	ConfigurationReloadInterval       *durationpb.Duration                              `protobuf:"bytes,25,opt,name=configuration_reload_interval,json=configurationReloadInterval,proto3" json:"configuration_reload_interval,omitempty"`
 	HandoverGrpcServers               []*grpc.ServerConfiguration                       `protobuf:"bytes,26,rep,name=handover_grpc_servers,json=handoverGrpcServers,proto3" json:"handover_grpc_servers,omitempty"`
 	Coordinator                       *CoordinatorConfiguration                         `protobuf:"bytes,27,opt,name=coordinator,proto3" json:"coordinator,omitempty"`
+	LegacyContentAddressableStorage   *blobstore.BlobAccessConfiguration                `protobuf:"bytes,28,opt,name=legacy_content_addressable_storage,json=legacyContentAddressableStorage,proto3" json:"legacy_content_addressable_storage,omitempty"`
 	unknownFields                     protoimpl.UnknownFields
 	sizeCache                         protoimpl.SizeCache
 }
@@ -221,6 +222,13 @@ func (x *ApplicationConfiguration) GetHandoverGrpcServers() []*grpc.ServerConfig
 func (x *ApplicationConfiguration) GetCoordinator() *CoordinatorConfiguration {
 	if x != nil {
 		return x.Coordinator
+	}
+	return nil
+}
+
+func (x *ApplicationConfiguration) GetLegacyContentAddressableStorage() *blobstore.BlobAccessConfiguration {
+	if x != nil {
+		return x.LegacyContentAddressableStorage
 	}
 	return nil
 }
@@ -429,7 +437,7 @@ var File_github_com_buildbarn_bb_remote_execution_pkg_proto_configuration_bb_sch
 
 const file_github_com_buildbarn_bb_remote_execution_pkg_proto_configuration_bb_scheduler_bb_scheduler_proto_rawDesc = "" +
 	"\n" +
-	"`github.com/buildbarn/bb-remote-execution/pkg/proto/configuration/bb_scheduler/bb_scheduler.proto\x12$buildbarn.configuration.bb_scheduler\x1a6build/bazel/remote/execution/v2/remote_execution.proto\x1aZgithub.com/buildbarn/bb-remote-execution/pkg/proto/configuration/scheduler/scheduler.proto\x1aGgithub.com/buildbarn/bb-storage/pkg/proto/configuration/auth/auth.proto\x1aQgithub.com/buildbarn/bb-storage/pkg/proto/configuration/blobstore/blobstore.proto\x1aKgithub.com/buildbarn/bb-storage/pkg/proto/configuration/global/global.proto\x1aGgithub.com/buildbarn/bb-storage/pkg/proto/configuration/grpc/grpc.proto\x1aPgithub.com/buildbarn/bb-storage/pkg/proto/configuration/http/server/server.proto\x1a\x1egoogle/protobuf/duration.proto\"\xaf\x10\n" +
+	"`github.com/buildbarn/bb-remote-execution/pkg/proto/configuration/bb_scheduler/bb_scheduler.proto\x12$buildbarn.configuration.bb_scheduler\x1a6build/bazel/remote/execution/v2/remote_execution.proto\x1aZgithub.com/buildbarn/bb-remote-execution/pkg/proto/configuration/scheduler/scheduler.proto\x1aGgithub.com/buildbarn/bb-storage/pkg/proto/configuration/auth/auth.proto\x1aQgithub.com/buildbarn/bb-storage/pkg/proto/configuration/blobstore/blobstore.proto\x1aKgithub.com/buildbarn/bb-storage/pkg/proto/configuration/global/global.proto\x1aGgithub.com/buildbarn/bb-storage/pkg/proto/configuration/grpc/grpc.proto\x1aPgithub.com/buildbarn/bb-storage/pkg/proto/configuration/http/server/server.proto\x1a\x1egoogle/protobuf/duration.proto\"\xb9\x11\n" +
 	"\x18ApplicationConfiguration\x122\n" +
 	"\x15deprecated_portal_url\x18\x05 \x01(\tR\x13deprecatedPortalUrl\x12u\n" +
 	"\x1ddeprecated_admin_http_servers\x18\x13 \x03(\v22.buildbarn.configuration.http.server.ConfigurationR\x1adeprecatedAdminHttpServers\x12A\n" +
@@ -450,7 +458,8 @@ const file_github_com_buildbarn_bb_remote_execution_pkg_proto_configuration_bb_s
 	"\x16synchronize_authorizer\x18\x17 \x01(\v25.buildbarn.configuration.auth.AuthorizerConfigurationR\x15synchronizeAuthorizer\x12]\n" +
 	"\x1dconfiguration_reload_interval\x18\x19 \x01(\v2\x19.google.protobuf.DurationR\x1bconfigurationReloadInterval\x12e\n" +
 	"\x15handover_grpc_servers\x18\x1a \x03(\v21.buildbarn.configuration.grpc.ServerConfigurationR\x13handoverGrpcServers\x12`\n" +
-	"\vcoordinator\x18\x1b \x01(\v2>.buildbarn.configuration.bb_scheduler.CoordinatorConfigurationR\vcoordinatorJ\x04\b\x02\x10\x03J\x04\b\t\x10\n" +
+	"\vcoordinator\x18\x1b \x01(\v2>.buildbarn.configuration.bb_scheduler.CoordinatorConfigurationR\vcoordinator\x12\x87\x01\n" +
+	"\"legacy_content_addressable_storage\x18\x1c \x01(\v2:.buildbarn.configuration.blobstore.BlobAccessConfigurationR\x1flegacyContentAddressableStorageJ\x04\b\x02\x10\x03J\x04\b\t\x10\n" +
 	"J\x04\b\n" +
 	"\x10\vJ\x04\b\r\x10\x0eJ\x04\b\x0e\x10\x0fJ\x04\b\x18\x10\x19\"\x9e\x05\n" +
 	"\x18CoordinatorConfiguration\x12I\n" +
@@ -519,18 +528,19 @@ var file_github_com_buildbarn_bb_remote_execution_pkg_proto_configuration_bb_sch
 	10, // 14: buildbarn.configuration.bb_scheduler.ApplicationConfiguration.configuration_reload_interval:type_name -> google.protobuf.Duration
 	4,  // 15: buildbarn.configuration.bb_scheduler.ApplicationConfiguration.handover_grpc_servers:type_name -> buildbarn.configuration.grpc.ServerConfiguration
 	1,  // 16: buildbarn.configuration.bb_scheduler.ApplicationConfiguration.coordinator:type_name -> buildbarn.configuration.bb_scheduler.CoordinatorConfiguration
-	11, // 17: buildbarn.configuration.bb_scheduler.CoordinatorConfiguration.client:type_name -> buildbarn.configuration.grpc.ClientConfiguration
-	11, // 18: buildbarn.configuration.bb_scheduler.CoordinatorConfiguration.peer_client_template:type_name -> buildbarn.configuration.grpc.ClientConfiguration
-	10, // 19: buildbarn.configuration.bb_scheduler.CoordinatorConfiguration.adoption_window:type_name -> google.protobuf.Duration
-	10, // 20: buildbarn.configuration.bb_scheduler.CoordinatorConfiguration.recovered_operation_grace_period:type_name -> google.protobuf.Duration
-	10, // 21: buildbarn.configuration.bb_scheduler.CoordinatorConfiguration.relay_drain_period:type_name -> google.protobuf.Duration
-	12, // 22: buildbarn.configuration.bb_scheduler.PredeclaredPlatformQueueConfiguration.platform:type_name -> build.bazel.remote.execution.v2.Platform
-	10, // 23: buildbarn.configuration.bb_scheduler.PredeclaredPlatformQueueConfiguration.worker_invocation_stickiness_limits:type_name -> google.protobuf.Duration
-	24, // [24:24] is the sub-list for method output_type
-	24, // [24:24] is the sub-list for method input_type
-	24, // [24:24] is the sub-list for extension type_name
-	24, // [24:24] is the sub-list for extension extendee
-	0,  // [0:24] is the sub-list for field type_name
+	9,  // 17: buildbarn.configuration.bb_scheduler.ApplicationConfiguration.legacy_content_addressable_storage:type_name -> buildbarn.configuration.blobstore.BlobAccessConfiguration
+	11, // 18: buildbarn.configuration.bb_scheduler.CoordinatorConfiguration.client:type_name -> buildbarn.configuration.grpc.ClientConfiguration
+	11, // 19: buildbarn.configuration.bb_scheduler.CoordinatorConfiguration.peer_client_template:type_name -> buildbarn.configuration.grpc.ClientConfiguration
+	10, // 20: buildbarn.configuration.bb_scheduler.CoordinatorConfiguration.adoption_window:type_name -> google.protobuf.Duration
+	10, // 21: buildbarn.configuration.bb_scheduler.CoordinatorConfiguration.recovered_operation_grace_period:type_name -> google.protobuf.Duration
+	10, // 22: buildbarn.configuration.bb_scheduler.CoordinatorConfiguration.relay_drain_period:type_name -> google.protobuf.Duration
+	12, // 23: buildbarn.configuration.bb_scheduler.PredeclaredPlatformQueueConfiguration.platform:type_name -> build.bazel.remote.execution.v2.Platform
+	10, // 24: buildbarn.configuration.bb_scheduler.PredeclaredPlatformQueueConfiguration.worker_invocation_stickiness_limits:type_name -> google.protobuf.Duration
+	25, // [25:25] is the sub-list for method output_type
+	25, // [25:25] is the sub-list for method input_type
+	25, // [25:25] is the sub-list for extension type_name
+	25, // [25:25] is the sub-list for extension extendee
+	0,  // [0:25] is the sub-list for field type_name
 }
 
 func init() {

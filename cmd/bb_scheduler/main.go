@@ -10,7 +10,6 @@ import (
 
 	remoteexecution "github.com/bazelbuild/remote-apis/build/bazel/remote/execution/v2"
 	re_blobstore "github.com/buildbarn/bb-remote-execution/pkg/blobstore"
-	re_cas "github.com/buildbarn/bb-remote-execution/pkg/cas"
 	"github.com/buildbarn/bb-remote-execution/pkg/proto/buildqueuestate"
 	"github.com/buildbarn/bb-remote-execution/pkg/proto/configuration/bb_scheduler"
 	scheduler_pb "github.com/buildbarn/bb-remote-execution/pkg/proto/configuration/scheduler"
@@ -24,7 +23,6 @@ import (
 	blobstore_configuration "github.com/buildbarn/bb-storage/pkg/blobstore/configuration"
 	"github.com/buildbarn/bb-storage/pkg/builder"
 	"github.com/buildbarn/bb-storage/pkg/capabilities"
-	"github.com/buildbarn/bb-storage/pkg/cas"
 	"github.com/buildbarn/bb-storage/pkg/clock"
 	"github.com/buildbarn/bb-storage/pkg/digest"
 	"github.com/buildbarn/bb-storage/pkg/global"
@@ -69,12 +67,7 @@ func main() {
 		// Storage access. The scheduler requires access to the Action
 		// and Command messages stored in the CAS to obtain platform
 		// properties.
-		casInfo, err := blobstore_configuration.NewCASFromConfiguration(
-			dependenciesGroup,
-			configuration.ContentAddressableStorage,
-			grpcClientFactory,
-			int(configuration.MaximumMessageSizeBytes),
-		)
+		actionReader, err := newActionReaderFromConfiguration(&configuration, dependenciesGroup, grpcClientFactory)
 		if err != nil {
 			return util.StatusWrap(err, "Failed to create Content Adddressable Storage")
 		}
@@ -160,10 +153,7 @@ func main() {
 		// TODO: Make timeouts configurable.
 		generator := random.NewFastSingleThreadedGenerator()
 		buildQueue := scheduler.NewInMemoryBuildQueue(
-			re_cas.NewExistencePreconditionReader(cas.NewMessageReader[remoteexecution.Action](
-				casInfo.ReadInfo,
-				int(configuration.MaximumMessageSizeBytes),
-			)),
+			actionReader,
 			clock.SystemClock,
 			uuid.NewRandom,
 			&scheduler.InMemoryBuildQueueConfiguration{
@@ -285,10 +275,15 @@ func main() {
 			}
 		}
 
+		// Keep the concrete servers supplied by bb-storage's registration
+		// callbacks so coordinated shutdown can send GOAWAY before waiting
+		// for relays, while their dependency group remains alive.
+		var grpcServers []*grpc.Server
 		// Spawn gRPC servers for client and worker traffic.
 		if err := bb_grpc.NewServersFromConfigurationAndServe(
 			configuration.ClientGrpcServers,
 			func(s grpc.ServiceRegistrar) {
+				grpcServers = append(grpcServers, s.(*grpc.Server))
 				remoteexecution.RegisterCapabilitiesServer(
 					s,
 					capabilities.NewServer(clientBuildQueue),
@@ -303,6 +298,7 @@ func main() {
 		if err := bb_grpc.NewServersFromConfigurationAndServe(
 			configuration.WorkerGrpcServers,
 			func(s grpc.ServiceRegistrar) {
+				grpcServers = append(grpcServers, s.(*grpc.Server))
 				remoteworker.RegisterOperationQueueServer(s, workerQueueServer)
 			},
 			serverGroup,
@@ -313,6 +309,7 @@ func main() {
 		if err := bb_grpc.NewServersFromConfigurationAndServe(
 			configuration.BuildQueueStateGrpcServers,
 			func(s grpc.ServiceRegistrar) {
+				grpcServers = append(grpcServers, s.(*grpc.Server))
 				buildqueuestate.RegisterBuildQueueStateServer(s, stateServer)
 			},
 			serverGroup,
@@ -325,6 +322,7 @@ func main() {
 			if err := bb_grpc.NewServersFromConfigurationAndServe(
 				configuration.HandoverGrpcServers,
 				func(s grpc.ServiceRegistrar) {
+					grpcServers = append(grpcServers, s.(*grpc.Server))
 					schedulerhandover.RegisterHandoverServer(s, handoverServer)
 				},
 				serverGroup,
@@ -367,6 +365,9 @@ func main() {
 					relayDrainPeriod,
 					func() {
 						lifecycleState.MarkReadyAndWait(dependenciesGroup)
+					},
+					func(ctx context.Context) error {
+						return drainGRPCServers(ctx, grpcServers)
 					},
 				)
 			})
