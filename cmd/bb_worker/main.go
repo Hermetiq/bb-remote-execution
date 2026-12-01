@@ -156,6 +156,9 @@ func main() {
 				return util.StatusWrap(err, "Failed to create a new gRPC client for logging completed actions")
 			}
 			client := cal_proto.NewCompletedActionLoggerClient(loggerQueueConnection)
+			if c.MaximumSendQueueSize <= 0 {
+				return status.Errorf(codes.InvalidArgument, "Nonpositive maximum send queue size: %d", c.MaximumSendQueueSize)
+			}
 			logger := builder.NewRemoteCompletedActionLogger(int(c.MaximumSendQueueSize), client)
 			instanceNamePrefix, err := digest.NewInstanceName(c.AddInstanceNamePrefix)
 			if err != nil {
