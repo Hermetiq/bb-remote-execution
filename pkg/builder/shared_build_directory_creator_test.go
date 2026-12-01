@@ -30,7 +30,7 @@ func TestSharedBuildDirectoryCreatorGetBuildDirectoryFailure(t *testing.T) {
 		Return(nil, nil, status.Error(codes.Internal, "No space left on device"))
 
 	var nextParallelActionID atomic.Uint64
-	buildDirectoryCreator := builder.NewSharedBuildDirectoryCreator(baseBuildDirectoryCreator, &nextParallelActionID)
+	buildDirectoryCreator := builder.NewSharedBuildDirectoryCreator(baseBuildDirectoryCreator, &nextParallelActionID, false)
 	_, _, err := buildDirectoryCreator.GetBuildDirectory(ctx, &actionDigest)
 	testutil.RequireEqualStatus(t, status.Error(codes.Internal, "No space left on device"), err)
 }
@@ -50,7 +50,7 @@ func TestSharedBuildDirectoryCreatorMkdirFailure(t *testing.T) {
 	baseBuildDirectory.EXPECT().Close()
 
 	var nextParallelActionID atomic.Uint64
-	buildDirectoryCreator := builder.NewSharedBuildDirectoryCreator(baseBuildDirectoryCreator, &nextParallelActionID)
+	buildDirectoryCreator := builder.NewSharedBuildDirectoryCreator(baseBuildDirectoryCreator, &nextParallelActionID, false)
 	_, _, err := buildDirectoryCreator.GetBuildDirectory(ctx, &actionDigest)
 	testutil.RequireEqualStatus(t, status.Error(codes.Internal, "Failed to create build directory \"base-directory/e3b0c44298fc1c14\": Directory already exists"), err)
 }
@@ -70,7 +70,7 @@ func TestSharedBuildDirectoryCreatorEnterBuildDirectoryFailure(t *testing.T) {
 	baseBuildDirectory.EXPECT().Close()
 
 	var nextParallelActionID atomic.Uint64
-	buildDirectoryCreator := builder.NewSharedBuildDirectoryCreator(baseBuildDirectoryCreator, &nextParallelActionID)
+	buildDirectoryCreator := builder.NewSharedBuildDirectoryCreator(baseBuildDirectoryCreator, &nextParallelActionID, false)
 	_, _, err := buildDirectoryCreator.GetBuildDirectory(ctx, &actionDigest)
 	testutil.RequireEqualStatus(t, status.Error(codes.Internal, "Failed to enter build directory \"base-directory/e3b0c44298fc1c14\": Out of file descriptors"), err)
 }
@@ -93,7 +93,7 @@ func TestSharedBuildDirectoryCreatorCloseChildFailure(t *testing.T) {
 	baseBuildDirectory.EXPECT().Close()
 
 	var nextParallelActionID atomic.Uint64
-	buildDirectoryCreator := builder.NewSharedBuildDirectoryCreator(baseBuildDirectoryCreator, &nextParallelActionID)
+	buildDirectoryCreator := builder.NewSharedBuildDirectoryCreator(baseBuildDirectoryCreator, &nextParallelActionID, false)
 	buildDirectory, buildDirectoryPath, err := buildDirectoryCreator.GetBuildDirectory(ctx, &actionDigest)
 	require.NoError(t, err)
 	require.Equal(t, baseBuildDirectoryPath.Append(path.MustNewComponent("e3b0c44298fc1c14")), buildDirectoryPath)
@@ -120,7 +120,7 @@ func TestSharedBuildDirectoryCreatorRemoveAllFailure(t *testing.T) {
 	baseBuildDirectory.EXPECT().Close()
 
 	var nextParallelActionID atomic.Uint64
-	buildDirectoryCreator := builder.NewSharedBuildDirectoryCreator(baseBuildDirectoryCreator, &nextParallelActionID)
+	buildDirectoryCreator := builder.NewSharedBuildDirectoryCreator(baseBuildDirectoryCreator, &nextParallelActionID, false)
 	buildDirectory, buildDirectoryPath, err := buildDirectoryCreator.GetBuildDirectory(ctx, &actionDigest)
 	require.NoError(t, err)
 	require.Equal(t, baseBuildDirectoryPath.Append(path.MustNewComponent("e3b0c44298fc1c14")), buildDirectoryPath)
@@ -148,7 +148,7 @@ func TestSharedBuildDirectoryCreatorCloseParentFailure(t *testing.T) {
 	baseBuildDirectory.EXPECT().Close().Return(status.Error(codes.Internal, "Bad file descriptor"))
 
 	var nextParallelActionID atomic.Uint64
-	buildDirectoryCreator := builder.NewSharedBuildDirectoryCreator(baseBuildDirectoryCreator, &nextParallelActionID)
+	buildDirectoryCreator := builder.NewSharedBuildDirectoryCreator(baseBuildDirectoryCreator, &nextParallelActionID, false)
 	buildDirectory, buildDirectoryPath, err := buildDirectoryCreator.GetBuildDirectory(ctx, &actionDigest)
 	require.NoError(t, err)
 	require.Equal(t, baseBuildDirectoryPath.Append(path.MustNewComponent("e3b0c44298fc1c14")), buildDirectoryPath)
@@ -175,7 +175,7 @@ func TestSharedBuildDirectoryCreatorSuccessNotParallel(t *testing.T) {
 	baseBuildDirectory.EXPECT().Close()
 
 	var nextParallelActionID atomic.Uint64
-	buildDirectoryCreator := builder.NewSharedBuildDirectoryCreator(baseBuildDirectoryCreator, &nextParallelActionID)
+	buildDirectoryCreator := builder.NewSharedBuildDirectoryCreator(baseBuildDirectoryCreator, &nextParallelActionID, false)
 	buildDirectory, buildDirectoryPath, err := buildDirectoryCreator.GetBuildDirectory(ctx, &actionDigest)
 	require.NoError(t, err)
 	require.Equal(t, baseBuildDirectoryPath.Append(path.MustNewComponent("e3b0c44298fc1c14")), buildDirectoryPath)
@@ -189,7 +189,7 @@ func TestSharedBuildDirectoryCreatorMkdirSuccessParallel(t *testing.T) {
 	baseBuildDirectory := mock.NewMockBuildDirectory(ctrl)
 	baseBuildDirectoryPath := (*path.Trace)(nil).Append(path.MustNewComponent("base-directory"))
 	var nextParallelActionID atomic.Uint64
-	buildDirectoryCreator := builder.NewSharedBuildDirectoryCreator(baseBuildDirectoryCreator, &nextParallelActionID)
+	buildDirectoryCreator := builder.NewSharedBuildDirectoryCreator(baseBuildDirectoryCreator, &nextParallelActionID, false)
 
 	// Build directories for actions that run in parallel are simply
 	// named incrementally to prevent collisions.
@@ -210,4 +210,91 @@ func TestSharedBuildDirectoryCreatorMkdirSuccessParallel(t *testing.T) {
 	baseBuildDirectory.EXPECT().Close()
 	_, _, err = buildDirectoryCreator.GetBuildDirectory(ctx, nil)
 	testutil.RequireEqualStatus(t, status.Error(codes.Internal, "Failed to create build directory \"base-directory/2\": Foo"), err)
+}
+
+func TestSharedBuildDirectoryCreatorSuccessForceUnstableNames(t *testing.T) {
+	ctrl, ctx := gomock.WithContext(context.Background(), t)
+
+	baseBuildDirectoryCreator := mock.NewMockBuildDirectoryCreator(ctrl)
+	baseBuildDirectory := mock.NewMockBuildDirectory(ctrl)
+	baseBuildDirectoryPath := (*path.Trace)(nil).Append(path.MustNewComponent("base-directory"))
+	actionDigest := digest.MustNewDigest("debian8", remoteexecution.DigestFunction_SHA256, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", 0)
+	var nextParallelActionID atomic.Uint64
+	buildDirectoryCreator := builder.NewSharedBuildDirectoryCreator(baseBuildDirectoryCreator, &nextParallelActionID, true)
+
+	// When configured to use sequential names only, actions that
+	// do not run in parallel are also executed in a subdirectory
+	// that is named incrementally. Two instances of the same
+	// action thus use different subdirectories, meaning the second
+	// execution cannot collide with the first one's directory.
+	baseBuildDirectoryCreator.EXPECT().GetBuildDirectory(ctx, &actionDigest).
+		Return(baseBuildDirectory, baseBuildDirectoryPath, nil)
+	baseBuildDirectory.EXPECT().Mkdir(path.MustNewComponent("1"), os.FileMode(0o777))
+	subDirectory1 := mock.NewMockBuildDirectory(ctrl)
+	baseBuildDirectory.EXPECT().EnterBuildDirectory(path.MustNewComponent("1")).Return(subDirectory1, nil)
+	buildDirectory1, buildDirectoryPath1, err := buildDirectoryCreator.GetBuildDirectory(ctx, &actionDigest)
+	require.NoError(t, err)
+	require.Equal(t, baseBuildDirectoryPath.Append(path.MustNewComponent("1")), buildDirectoryPath1)
+
+	baseBuildDirectoryCreator.EXPECT().GetBuildDirectory(ctx, &actionDigest).
+		Return(baseBuildDirectory, baseBuildDirectoryPath, nil)
+	baseBuildDirectory.EXPECT().Mkdir(path.MustNewComponent("2"), os.FileMode(0o777))
+	subDirectory2 := mock.NewMockBuildDirectory(ctrl)
+	baseBuildDirectory.EXPECT().EnterBuildDirectory(path.MustNewComponent("2")).Return(subDirectory2, nil)
+	buildDirectory2, buildDirectoryPath2, err := buildDirectoryCreator.GetBuildDirectory(ctx, &actionDigest)
+	require.NoError(t, err)
+	require.Equal(t, baseBuildDirectoryPath.Append(path.MustNewComponent("2")), buildDirectoryPath2)
+
+	subDirectory2.EXPECT().Close()
+	baseBuildDirectory.EXPECT().RemoveAll(path.MustNewComponent("2"))
+	baseBuildDirectory.EXPECT().Close()
+	require.NoError(t, buildDirectory2.Close())
+
+	subDirectory1.EXPECT().Close()
+	baseBuildDirectory.EXPECT().RemoveAll(path.MustNewComponent("1"))
+	baseBuildDirectory.EXPECT().Close()
+	require.NoError(t, buildDirectory1.Close())
+}
+
+func TestSharedBuildDirectoryCreatorLeftoverDirectoryForceUnstable(t *testing.T) {
+	ctrl, ctx := gomock.WithContext(context.Background(), t)
+
+	// With forceUnstableNames, a leftover numbered subdirectory from
+	// a failed Close does not wedge subsequent executions: the next
+	// execution simply uses the next sequential number.
+	baseBuildDirectoryCreator := mock.NewMockBuildDirectoryCreator(ctrl)
+	baseBuildDirectoryPath := (*path.Trace)(nil).Append(path.MustNewComponent("base-directory"))
+	actionDigest := digest.MustNewDigest("debian8", remoteexecution.DigestFunction_SHA256, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", 0)
+	var nextParallelActionID atomic.Uint64
+	buildDirectoryCreator := builder.NewSharedBuildDirectoryCreator(baseBuildDirectoryCreator, &nextParallelActionID, true)
+
+	// First execution: succeeds in subdirectory "1".
+	baseParent1 := mock.NewMockBuildDirectory(ctrl)
+	baseBuildDirectoryCreator.EXPECT().GetBuildDirectory(ctx, &actionDigest).
+		Return(baseParent1, baseBuildDirectoryPath, nil)
+	baseParent1.EXPECT().Mkdir(path.MustNewComponent("1"), os.FileMode(0o777))
+	subDirectory1 := mock.NewMockBuildDirectory(ctrl)
+	baseParent1.EXPECT().EnterBuildDirectory(path.MustNewComponent("1")).Return(subDirectory1, nil)
+	buildDirectory1, _, err := buildDirectoryCreator.GetBuildDirectory(ctx, &actionDigest)
+	require.NoError(t, err)
+
+	// Close fails: RemoveAll("1") returns an error, leaving the
+	// subdirectory behind. The error is propagated as Internal.
+	subDirectory1.EXPECT().Close()
+	baseParent1.EXPECT().RemoveAll(path.MustNewComponent("1")).Return(
+		status.Error(codes.PermissionDenied, "Directory is owned by another user"),
+	)
+	baseParent1.EXPECT().Close()
+	testutil.RequireEqualStatus(t, status.Error(codes.Internal, "Failed to remove build directory \"base-directory/1\": Directory is owned by another user"), buildDirectory1.Close())
+
+	// Second execution: despite the leftover "1" directory, the
+	// next execution is assigned "2" and succeeds — no wedge.
+	baseParent2 := mock.NewMockBuildDirectory(ctrl)
+	baseBuildDirectoryCreator.EXPECT().GetBuildDirectory(ctx, &actionDigest).
+		Return(baseParent2, baseBuildDirectoryPath, nil)
+	baseParent2.EXPECT().Mkdir(path.MustNewComponent("2"), os.FileMode(0o777))
+	subDirectory2 := mock.NewMockBuildDirectory(ctrl)
+	baseParent2.EXPECT().EnterBuildDirectory(path.MustNewComponent("2")).Return(subDirectory2, nil)
+	_, _, err = buildDirectoryCreator.GetBuildDirectory(ctx, &actionDigest)
+	require.NoError(t, err)
 }
