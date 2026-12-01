@@ -29,9 +29,15 @@ func NewInHeaderAuthenticator(metadataExtractor *jmespath.Expression) Authentica
 
 func (a *inHeaderAuthenticator) Authenticate(ctx context.Context, caller *fuse.Caller) (context.Context, fuse.Status) {
 	raw, err := a.metadataExtractor.Search(map[string]any{
-		"uid": caller.Uid,
-		"gid": caller.Gid,
-		"pid": caller.Pid,
+		// The configuration proto documents the expression input as JSON
+		// numbers, which decode to float64. Test vector validation also
+		// evaluates against float64. Supplying the native uint32 fields
+		// would make go-jmespath's comparators (==, <, >, ...) silently
+		// return nil or compare the wrong Go types, diverging from
+		// startup validation.
+		"uid": float64(caller.Uid),
+		"gid": float64(caller.Gid),
+		"pid": float64(caller.Pid),
 	})
 	if err != nil {
 		log.Print("Failed to perform authentication metadata extraction: ", err)
