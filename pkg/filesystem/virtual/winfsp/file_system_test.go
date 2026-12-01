@@ -2515,6 +2515,357 @@ func TestWinFSPFileSystemGetSecurityByName(t *testing.T) {
 	})
 }
 
+// TestWinFSPFileSystemRenameThenCleanup verifies that after renaming an open
+// file, the per-handle record is updated so that delete-on-close (and other
+// operations that rely on the cached parent/name) target the file's new
+// location rather than the stale open-time parent and name.
+func TestWinFSPFileSystemRenameThenCleanup(t *testing.T) {
+	ctrl := gomock.NewController(t)
+
+	// Helper: resolve a subdirectory of root, returning the mock for it.
+	// The lookup uses AttributesMaskFileType (as resolveDirectory does).
+	expectResolveSubdir := func(parent *mock.MockVirtualDirectory, name string, dir *mock.MockVirtualDirectory, inodeNumber uint64) {
+		parent.EXPECT().VirtualLookup(
+			gomock.Any(),
+			path.MustNewComponent(name),
+			virtual.AttributesMaskFileType,
+			gomock.Any(),
+		).DoAndReturn(func(ctx context.Context, n path.Component, requested virtual.AttributesMask, out *virtual.Attributes) (virtual.DirectoryChild, virtual.Status) {
+			out.SetFileType(filesystem.FileTypeDirectory)
+			out.SetInodeNumber(inodeNumber)
+			out.SetPermissions(virtual.PermissionsRead | virtual.PermissionsWrite | virtual.PermissionsExecute)
+			out.SetLinkCount(2)
+			return virtual.DirectoryChild{}.FromDirectory(dir), virtual.StatusOK
+		})
+	}
+
+	// Helper: open a regular file under a parent directory.
+	expectOpenFile := func(parent *mock.MockVirtualDirectory, leafName string, file *mock.MockVirtualLeaf, inodeNumber uint64) {
+		parent.EXPECT().VirtualOpenChild(
+			gomock.Any(),
+			path.MustNewComponent(leafName),
+			virtual.ShareMaskWrite,
+			(&virtual.Attributes{}).SetPermissions(virtual.PermissionsExecute|virtual.PermissionsRead|virtual.PermissionsWrite),
+			&virtual.OpenExistingOptions{Truncate: true},
+			winfsp.AttributesMaskForWinFSPAttr,
+			gomock.Any(),
+		).DoAndReturn(func(ctx context.Context, name path.Component, shareAccess virtual.ShareMask, createAttributes *virtual.Attributes, existingOptions *virtual.OpenExistingOptions, requested virtual.AttributesMask, out *virtual.Attributes) (virtual.Leaf, virtual.AttributesMask, virtual.ChangeInfo, virtual.Status) {
+			out.SetFileType(filesystem.FileTypeRegularFile)
+			out.SetInodeNumber(inodeNumber)
+			out.SetSizeBytes(100)
+			out.SetPermissions(virtual.PermissionsRead | virtual.PermissionsWrite)
+			out.SetLinkCount(1)
+			return file, 0, virtual.ChangeInfo{}, virtual.StatusOK
+		})
+	}
+
+	t.Run("RenameAcrossDirectoriesThenDelete", func(t *testing.T) {
+		// Open \dir1\file.txt, rename to \dir2\newname.txt, then issue
+		// delete-on-close. The VirtualRemove must target dir2/newname.txt
+		// (the new location), not dir1/newname.txt (stale parent + new
+		// name would either delete an unrelated file or silently fail).
+		rootDirectory := mock.NewMockVirtualDirectory(ctrl)
+		dir1 := mock.NewMockVirtualDirectory(ctrl)
+		dir2 := mock.NewMockVirtualDirectory(ctrl)
+		file := mock.NewMockVirtualLeaf(ctrl)
+
+		fs := winfsp.NewFileSystem(rootDirectory, false)
+		ref := &ffi.FileSystemRef{}
+
+		// Open \dir1\file.txt.
+		expectResolveSubdir(rootDirectory, "dir1", dir1, 10)
+		expectOpenFile(dir1, "file.txt", file, 600)
+
+		var info ffi.FSP_FSCTL_FILE_INFO
+		handle, err := fs.Create(ref, "\\dir1\\file.txt", 0, windows.FILE_WRITE_DATA, 0, nil, 0, &info)
+		require.NoError(t, err)
+
+		// Rename \dir1\file.txt -> \dir2\newname.txt.
+		expectResolveSubdir(rootDirectory, "dir2", dir2, 11)
+		dir2.EXPECT().VirtualLookup(
+			gomock.Any(),
+			path.MustNewComponent("newname.txt"),
+			virtual.AttributesMaskFileType,
+			gomock.Any(),
+		).Return(virtual.DirectoryChild{}, virtual.StatusErrNoEnt)
+		dir1.EXPECT().VirtualRename(
+			gomock.Any(),
+			path.MustNewComponent("file.txt"),
+			dir2,
+			path.MustNewComponent("newname.txt"),
+		).Return(virtual.ChangeInfo{}, virtual.ChangeInfo{}, virtual.StatusOK)
+
+		err = fs.Rename(ref, handle, "\\dir1\\file.txt", "\\dir2\\newname.txt", false)
+		require.NoError(t, err)
+
+		// Delete-on-close: must remove from dir2 (the new parent), not
+		// dir1 (the stale open-time parent).
+		dir2.EXPECT().VirtualRemove(
+			gomock.Any(),
+			path.MustNewComponent("newname.txt"),
+			false,
+			true,
+		).Return(virtual.ChangeInfo{}, virtual.StatusOK)
+		fs.Cleanup(ref, handle, "\\dir2\\newname.txt", ffi.FspCleanupDelete)
+
+		file.EXPECT().VirtualClose(virtual.ShareMaskWrite)
+		fs.Close(ref, handle)
+	})
+
+	t.Run("RenameSameDirectoryThenDelete", func(t *testing.T) {
+		// Rename within the same directory: oldname.txt -> newname.txt.
+		// The parent is the same, but the name must be the new name.
+		rootDirectory := mock.NewMockVirtualDirectory(ctrl)
+		file := mock.NewMockVirtualLeaf(ctrl)
+
+		fs := winfsp.NewFileSystem(rootDirectory, false)
+		ref := &ffi.FileSystemRef{}
+
+		// Open \oldname.txt at root.
+		expectOpenFile(rootDirectory, "oldname.txt", file, 601)
+
+		var info ffi.FSP_FSCTL_FILE_INFO
+		handle, err := fs.Create(ref, "\\oldname.txt", 0, windows.FILE_WRITE_DATA, 0, nil, 0, &info)
+		require.NoError(t, err)
+
+		// Rename \oldname.txt -> \newname.txt.
+		rootDirectory.EXPECT().VirtualLookup(
+			gomock.Any(),
+			path.MustNewComponent("newname.txt"),
+			virtual.AttributesMaskFileType,
+			gomock.Any(),
+		).Return(virtual.DirectoryChild{}, virtual.StatusErrNoEnt)
+		rootDirectory.EXPECT().VirtualRename(
+			gomock.Any(),
+			path.MustNewComponent("oldname.txt"),
+			rootDirectory,
+			path.MustNewComponent("newname.txt"),
+		).Return(virtual.ChangeInfo{}, virtual.ChangeInfo{}, virtual.StatusOK)
+
+		err = fs.Rename(ref, handle, "\\oldname.txt", "\\newname.txt", false)
+		require.NoError(t, err)
+
+		// Delete-on-close must remove newname.txt (the new name), not
+		// oldname.txt (the stale open-time name).
+		rootDirectory.EXPECT().VirtualRemove(
+			gomock.Any(),
+			path.MustNewComponent("newname.txt"),
+			false,
+			true,
+		).Return(virtual.ChangeInfo{}, virtual.StatusOK)
+		fs.Cleanup(ref, handle, "\\newname.txt", ffi.FspCleanupDelete)
+
+		file.EXPECT().VirtualClose(virtual.ShareMaskWrite)
+		fs.Close(ref, handle)
+	})
+
+	t.Run("RenameAcrossDirectoriesThenDeletePreservesUnrelatedCollidingFile", func(t *testing.T) {
+		// Open \dir1\file.txt, rename to \dir2\colliding.txt, then
+		// delete-on-close. dir1 also has an unrelated "colliding.txt".
+		// Without the fix, VirtualRemove would be called on dir1 (stale
+		// parent) with "colliding.txt" (post-rename name from WinFSP),
+		// silently deleting the unrelated file. The fix ensures
+		// VirtualRemove targets dir2/colliding.txt only.
+		rootDirectory := mock.NewMockVirtualDirectory(ctrl)
+		dir1 := mock.NewMockVirtualDirectory(ctrl)
+		dir2 := mock.NewMockVirtualDirectory(ctrl)
+		file := mock.NewMockVirtualLeaf(ctrl)
+
+		fs := winfsp.NewFileSystem(rootDirectory, false)
+		ref := &ffi.FileSystemRef{}
+
+		// Open \dir1\file.txt.
+		expectResolveSubdir(rootDirectory, "dir1", dir1, 20)
+		expectOpenFile(dir1, "file.txt", file, 602)
+
+		var info ffi.FSP_FSCTL_FILE_INFO
+		handle, err := fs.Create(ref, "\\dir1\\file.txt", 0, windows.FILE_WRITE_DATA, 0, nil, 0, &info)
+		require.NoError(t, err)
+
+		// Rename \dir1\file.txt -> \dir2\colliding.txt.
+		expectResolveSubdir(rootDirectory, "dir2", dir2, 21)
+		dir2.EXPECT().VirtualLookup(
+			gomock.Any(),
+			path.MustNewComponent("colliding.txt"),
+			virtual.AttributesMaskFileType,
+			gomock.Any(),
+		).Return(virtual.DirectoryChild{}, virtual.StatusErrNoEnt)
+		dir1.EXPECT().VirtualRename(
+			gomock.Any(),
+			path.MustNewComponent("file.txt"),
+			dir2,
+			path.MustNewComponent("colliding.txt"),
+		).Return(virtual.ChangeInfo{}, virtual.ChangeInfo{}, virtual.StatusOK)
+
+		err = fs.Rename(ref, handle, "\\dir1\\file.txt", "\\dir2\\colliding.txt", false)
+		require.NoError(t, err)
+
+		// Delete-on-close: VirtualRemove must be on dir2 only. If dir1
+		// had an unrelated "colliding.txt", it must NOT be deleted.
+		// gomock will fail the test if dir1.VirtualRemove is called.
+		dir2.EXPECT().VirtualRemove(
+			gomock.Any(),
+			path.MustNewComponent("colliding.txt"),
+			false,
+			true,
+		).Return(virtual.ChangeInfo{}, virtual.StatusOK)
+		fs.Cleanup(ref, handle, "\\dir2\\colliding.txt", ffi.FspCleanupDelete)
+
+		file.EXPECT().VirtualClose(virtual.ShareMaskWrite)
+		fs.Close(ref, handle)
+	})
+
+	t.Run("DoubleRenameSameHandleUsesUpdatedRecord", func(t *testing.T) {
+		// A second rename of the same handle must use the updated
+		// parent/name from the first rename, not the stale open-time
+		// values. Without the fix, the second rename would call
+		// VirtualRename on the stale parent with the current name,
+		// which would fail with StatusErrNoEnt.
+		rootDirectory := mock.NewMockVirtualDirectory(ctrl)
+		dir1 := mock.NewMockVirtualDirectory(ctrl)
+		dir2 := mock.NewMockVirtualDirectory(ctrl)
+		dir3 := mock.NewMockVirtualDirectory(ctrl)
+		file := mock.NewMockVirtualLeaf(ctrl)
+
+		fs := winfsp.NewFileSystem(rootDirectory, false)
+		ref := &ffi.FileSystemRef{}
+
+		// Open \dir1\file.txt.
+		expectResolveSubdir(rootDirectory, "dir1", dir1, 30)
+		expectOpenFile(dir1, "file.txt", file, 603)
+
+		var info ffi.FSP_FSCTL_FILE_INFO
+		handle, err := fs.Create(ref, "\\dir1\\file.txt", 0, windows.FILE_WRITE_DATA, 0, nil, 0, &info)
+		require.NoError(t, err)
+
+		// First rename: \dir1\file.txt -> \dir2\intermediate.txt.
+		expectResolveSubdir(rootDirectory, "dir2", dir2, 31)
+		dir2.EXPECT().VirtualLookup(
+			gomock.Any(),
+			path.MustNewComponent("intermediate.txt"),
+			virtual.AttributesMaskFileType,
+			gomock.Any(),
+		).Return(virtual.DirectoryChild{}, virtual.StatusErrNoEnt)
+		dir1.EXPECT().VirtualRename(
+			gomock.Any(),
+			path.MustNewComponent("file.txt"),
+			dir2,
+			path.MustNewComponent("intermediate.txt"),
+		).Return(virtual.ChangeInfo{}, virtual.ChangeInfo{}, virtual.StatusOK)
+
+		err = fs.Rename(ref, handle, "\\dir1\\file.txt", "\\dir2\\intermediate.txt", false)
+		require.NoError(t, err)
+
+		// Second rename: \dir2\intermediate.txt -> \dir3\final.txt.
+		// The VirtualRename must be called on dir2 (the updated parent
+		// from the first rename), not dir1 (the stale open-time parent).
+		expectResolveSubdir(rootDirectory, "dir3", dir3, 32)
+		dir3.EXPECT().VirtualLookup(
+			gomock.Any(),
+			path.MustNewComponent("final.txt"),
+			virtual.AttributesMaskFileType,
+			gomock.Any(),
+		).Return(virtual.DirectoryChild{}, virtual.StatusErrNoEnt)
+		dir2.EXPECT().VirtualRename(
+			gomock.Any(),
+			path.MustNewComponent("intermediate.txt"),
+			dir3,
+			path.MustNewComponent("final.txt"),
+		).Return(virtual.ChangeInfo{}, virtual.ChangeInfo{}, virtual.StatusOK)
+
+		err = fs.Rename(ref, handle, "\\dir2\\intermediate.txt", "\\dir3\\final.txt", false)
+		require.NoError(t, err)
+
+		// Delete-on-close must remove from dir3/final.txt.
+		dir3.EXPECT().VirtualRemove(
+			gomock.Any(),
+			path.MustNewComponent("final.txt"),
+			false,
+			true,
+		).Return(virtual.ChangeInfo{}, virtual.StatusOK)
+		fs.Cleanup(ref, handle, "\\dir3\\final.txt", ffi.FspCleanupDelete)
+
+		file.EXPECT().VirtualClose(virtual.ShareMaskWrite)
+		fs.Close(ref, handle)
+	})
+
+	t.Run("RenameAcrossDirectoriesThenSetReparsePointUsesUpdatedRecord", func(t *testing.T) {
+		// After a rename, SetReparsePoint must operate on the new
+		// parent/name. Without the fix, it would try to
+		// VirtualRemove/VirtualMknod under the stale parent/name, which
+		// no longer exists.
+		rootDirectory := mock.NewMockVirtualDirectory(ctrl)
+		dir1 := mock.NewMockVirtualDirectory(ctrl)
+		dir2 := mock.NewMockVirtualDirectory(ctrl)
+		file := mock.NewMockVirtualLeaf(ctrl)
+		symlink := mock.NewMockVirtualLeaf(ctrl)
+
+		fs := winfsp.NewFileSystem(rootDirectory, false)
+		ref := &ffi.FileSystemRef{}
+
+		// Open \dir1\file.txt.
+		expectResolveSubdir(rootDirectory, "dir1", dir1, 40)
+		expectOpenFile(dir1, "file.txt", file, 604)
+
+		var info ffi.FSP_FSCTL_FILE_INFO
+		handle, err := fs.Create(ref, "\\dir1\\file.txt", 0, windows.FILE_WRITE_DATA, 0, nil, 0, &info)
+		require.NoError(t, err)
+
+		// Rename \dir1\file.txt -> \dir2\newname.txt.
+		expectResolveSubdir(rootDirectory, "dir2", dir2, 41)
+		dir2.EXPECT().VirtualLookup(
+			gomock.Any(),
+			path.MustNewComponent("newname.txt"),
+			virtual.AttributesMaskFileType,
+			gomock.Any(),
+		).Return(virtual.DirectoryChild{}, virtual.StatusErrNoEnt)
+		dir1.EXPECT().VirtualRename(
+			gomock.Any(),
+			path.MustNewComponent("file.txt"),
+			dir2,
+			path.MustNewComponent("newname.txt"),
+		).Return(virtual.ChangeInfo{}, virtual.ChangeInfo{}, virtual.StatusOK)
+
+		err = fs.Rename(ref, handle, "\\dir1\\file.txt", "\\dir2\\newname.txt", false)
+		require.NoError(t, err)
+
+		// SetReparsePoint: must remove and recreate under dir2/newname.txt
+		// (the new location), not dir1/file.txt (the stale location).
+		dir2.EXPECT().VirtualRemove(
+			gomock.Any(),
+			path.MustNewComponent("newname.txt"),
+			true,
+			true,
+		).Return(virtual.ChangeInfo{}, virtual.StatusOK)
+		dir2.EXPECT().VirtualMknod(
+			gomock.Any(),
+			path.MustNewComponent("newname.txt"),
+			gomock.Any(),
+			virtual.AttributesMaskFileType,
+			gomock.Any(),
+		).DoAndReturn(func(ctx context.Context, name path.Component, createAttributes *virtual.Attributes, requested virtual.AttributesMask, out *virtual.Attributes) (virtual.Leaf, virtual.ChangeInfo, virtual.Status) {
+			require.Equal(t, filesystem.FileTypeSymlink, createAttributes.GetFileType())
+			out.SetFileType(filesystem.FileTypeSymlink)
+			out.SetInodeNumber(605)
+			out.SetPermissions(virtual.PermissionsRead)
+			out.SetLinkCount(1)
+			return symlink, virtual.ChangeInfo{}, virtual.StatusOK
+		})
+
+		reparseBuffer := make([]byte, 1024)
+		used, err := winfsp.FillSymlinkReparseBuffer("target.txt", uint32(windowsext.SYMLINK_FLAG_RELATIVE), reparseBuffer)
+		require.NoError(t, err)
+		err = fs.SetReparsePoint(ref, handle, "\\dir2\\newname.txt", reparseBuffer[:used])
+		require.NoError(t, err)
+
+		// Don't Close: SetReparsePoint replaces the leaf in the directory
+		// (the new symlink leaf is not the opened file object cached in the
+		// handle), so Close would call VirtualClose on the original leaf.
+		// The existing TestWinFSPFileSystemSymlinkCreation tests follow the
+		// same convention of not calling Close after SetReparsePoint.
+	})
+}
+
 // There are no unit tests for SetSecurity as that requires WinFSP to be
 // installed for several functions such as
 // PosixMapSecurityDescriptorToPermissions. We test this in the
