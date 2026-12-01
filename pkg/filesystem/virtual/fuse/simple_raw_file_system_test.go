@@ -1385,4 +1385,120 @@ func TestSimpleRawFileSystemInit(t *testing.T) {
 	})
 }
 
+// fallocate mode flags as defined by the Linux kernel's fallocate(2).
+// These are stable UAPI values; golang.org/x/sys/unix only exposes them
+// under the linux build tag, so they are spelled out here to keep this
+// test compiling under the freebsd build tag as well.
+const (
+	fallocFlKeepSize  uint32 = 0x01
+	fallocFlPunchHole uint32 = 0x02
+	fallocFlZeroRange uint32 = 0x10
+)
+
+func TestSimpleRawFileSystemFallocate(t *testing.T) {
+	ctrl := gomock.NewController(t)
+
+	rootDirectory := mock.NewMockVirtualDirectory(ctrl)
+	removalNotifierRegistrar := mock.NewMockFUSERemovalNotifierRegistrar(ctrl)
+	rfs := fuse.NewSimpleRawFileSystem(rootDirectory, removalNotifierRegistrar.Call, fuse.AllowAuthenticator)
+
+	// Look up a leaf node, so that subsequent Fallocate() calls can
+	// refer to it by its node ID.
+	leaf := mock.NewMockVirtualLeaf(ctrl)
+	rootDirectory.EXPECT().VirtualLookup(gomock.Any(), path.MustNewComponent("file"), fuse.AttributesMaskForFUSEAttr, gomock.Any()).DoAndReturn(
+		func(ctx context.Context, name path.Component, requested virtual.AttributesMask, out *virtual.Attributes) (virtual.DirectoryChild, virtual.Status) {
+			out.SetFileType(filesystem.FileTypeRegularFile)
+			out.SetInodeNumber(456)
+			out.SetLinkCount(1)
+			out.SetPermissions(virtual.PermissionsRead | virtual.PermissionsWrite)
+			out.SetSizeBytes(100)
+			return virtual.DirectoryChild{}.FromLeaf(leaf), virtual.StatusOK
+		},
+	)
+
+	var entryOut go_fuse.EntryOut
+	require.Equal(t, go_fuse.OK, rfs.Lookup(nil, &go_fuse.InHeader{
+		NodeId: go_fuse.FUSE_ROOT_ID,
+	}, "file", &entryOut))
+
+	t.Run("ModeZeroSuccess", func(t *testing.T) {
+		// Plain allocation (mode == 0) is the only supported mode.
+		// It must be forwarded to VirtualAllocate() with the raw
+		// offset and length.
+		leaf.EXPECT().VirtualAllocate(gomock.Any(), uint64(10), uint64(5)).
+			Return(virtual.StatusOK)
+
+		require.Equal(t, go_fuse.OK, rfs.Fallocate(nil, &go_fuse.FallocateIn{
+			InHeader: go_fuse.InHeader{
+				NodeId: 456,
+			},
+			Offset: 10,
+			Length: 5,
+		}))
+	})
+
+	t.Run("ModeZeroFailure", func(t *testing.T) {
+		// Errors returned by VirtualAllocate() must be propagated.
+		leaf.EXPECT().VirtualAllocate(gomock.Any(), uint64(20), uint64(30)).
+			Return(virtual.StatusErrIO)
+
+		require.Equal(t, go_fuse.EIO, rfs.Fallocate(nil, &go_fuse.FallocateIn{
+			InHeader: go_fuse.InHeader{
+				NodeId: 456,
+			},
+			Offset: 20,
+			Length: 30,
+		}))
+	})
+
+	t.Run("KeepSizeRejected", func(t *testing.T) {
+		// FALLOC_FL_KEEP_SIZE with an offset far beyond EOF must
+		// not be forwarded to VirtualAllocate(), as that would
+		// silently grow the file. It must be rejected with
+		// EOPNOTSUPP.
+		leaf.EXPECT().VirtualAllocate(gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
+
+		require.Equal(t, go_fuse.ENOTSUP, rfs.Fallocate(nil, &go_fuse.FallocateIn{
+			InHeader: go_fuse.InHeader{
+				NodeId: 456,
+			},
+			Offset: 1 << 30,
+			Length: 1,
+			Mode:   fallocFlKeepSize,
+		}))
+	})
+
+	t.Run("PunchHoleRejected", func(t *testing.T) {
+		// FALLOC_FL_PUNCH_HOLE|FALLOC_FL_KEEP_SIZE must be
+		// rejected, as punching a hole is not implemented.
+		leaf.EXPECT().VirtualAllocate(gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
+
+		require.Equal(t, go_fuse.ENOTSUP, rfs.Fallocate(nil, &go_fuse.FallocateIn{
+			InHeader: go_fuse.InHeader{
+				NodeId: 456,
+			},
+			Offset: 10,
+			Length: 5,
+			Mode:   fallocFlPunchHole | fallocFlKeepSize,
+		}))
+	})
+
+	t.Run("ZeroRangeRejected", func(t *testing.T) {
+		// FALLOC_FL_ZERO_RANGE must be rejected, as zeroing a
+		// range is not implemented.
+		leaf.EXPECT().VirtualAllocate(gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
+
+		require.Equal(t, go_fuse.ENOTSUP, rfs.Fallocate(nil, &go_fuse.FallocateIn{
+			InHeader: go_fuse.InHeader{
+				NodeId: 456,
+			},
+			Offset: 0,
+			Length: 100,
+			Mode:   fallocFlZeroRange,
+		}))
+	})
+
+	rfs.Forget(456, 1)
+}
+
 // TODO: Add testing coverage for other calls as well.
