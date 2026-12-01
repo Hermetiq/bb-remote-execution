@@ -128,6 +128,20 @@ func (s *feedbackDrivenSelector) Select(sizeClasses []uint32) (int, time.Duratio
 							smallerSizeClass: smallerSizeClass,
 						}
 				}
+				if i == len(sizeClasses)-1 {
+					return len(sizeClasses) - 1,
+						getExpectedExecutionDuration(perSizeClassStatsMap, largestSizeClass, s.originalTimeout),
+						s.originalTimeout,
+						&largestLearner{
+							cleanLearner: cleanLearner{
+								baseLearner: baseLearner{
+									analyzer: s.analyzer,
+									handle:   s.handle,
+								},
+							},
+							largestSizeClass: largestSizeClass,
+						}
+				}
 				// The action doesn't seem prone to
 				// failures. Just run it on the smaller
 				// size class, only falling back to the
