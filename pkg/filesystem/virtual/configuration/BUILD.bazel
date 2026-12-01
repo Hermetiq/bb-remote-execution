@@ -1,4 +1,4 @@
-load("@rules_go//go:def.bzl", "go_library")
+load("@rules_go//go:def.bzl", "go_library", "go_test")
 
 go_library(
     name = "configuration",
@@ -10,6 +10,7 @@ go_library(
         "nfsv4_mount_darwin.go",
         "nfsv4_mount_disabled.go",
         "nfsv4_mount_linux.go",
+        "nfsv4_serve.go",
         "remove_stale_mounts.go",
         "winfsp_mount_disabled.go",
         "winfsp_mount_windows.go",
@@ -61,6 +62,49 @@ go_library(
         ],
         "@rules_go//go/platform:windows": [
             "//pkg/filesystem/virtual/winfsp",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+go_test(
+    name = "configuration_test",
+    srcs = select({
+        "@rules_go//go/platform:android": [
+            "nfsv4_serve_test.go",
+        ],
+        "@rules_go//go/platform:darwin": [
+            "nfsv4_serve_test.go",
+        ],
+        "@rules_go//go/platform:ios": [
+            "nfsv4_serve_test.go",
+        ],
+        "@rules_go//go/platform:linux": [
+            "nfsv4_serve_test.go",
+        ],
+        "//conditions:default": [],
+    }),
+    embed = [":configuration"],
+    deps = select({
+        "@rules_go//go/platform:android": [
+            "@com_github_buildbarn_go_xdr//pkg/protocols/rpcv2",
+            "@com_github_buildbarn_go_xdr//pkg/rpcserver",
+            "@com_github_stretchr_testify//require",
+        ],
+        "@rules_go//go/platform:darwin": [
+            "@com_github_buildbarn_go_xdr//pkg/protocols/rpcv2",
+            "@com_github_buildbarn_go_xdr//pkg/rpcserver",
+            "@com_github_stretchr_testify//require",
+        ],
+        "@rules_go//go/platform:ios": [
+            "@com_github_buildbarn_go_xdr//pkg/protocols/rpcv2",
+            "@com_github_buildbarn_go_xdr//pkg/rpcserver",
+            "@com_github_stretchr_testify//require",
+        ],
+        "@rules_go//go/platform:linux": [
+            "@com_github_buildbarn_go_xdr//pkg/protocols/rpcv2",
+            "@com_github_buildbarn_go_xdr//pkg/rpcserver",
+            "@com_github_stretchr_testify//require",
         ],
         "//conditions:default": [],
     }),
