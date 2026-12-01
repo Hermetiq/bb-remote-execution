@@ -794,6 +794,17 @@ func getPaginationInfo(n int, pageSize uint32, f func(int) bool) (*buildqueuesta
 // contacts the scheduler, it is requested to stop executing the
 // operation.
 func (bq *InMemoryBuildQueue) KillOperations(ctx context.Context, request *buildqueuestate.KillOperationsRequest) (*emptypb.Empty, error) {
+	// KillOperationsRequest.status is optional and documented as "The
+	// error to return to clients as part of the ExecuteResponse". A nil
+	// status (legal in proto3) or an explicit OK status would, however,
+	// cause killed operations to look like successful executions to
+	// clients and downstream consumers. Normalize those to a non-OK
+	// default, matching what all other callers that complete tasks with
+	// completedByWorker=false hardcode.
+	killStatus := request.Status
+	if killStatus == nil || status.FromProto(killStatus).Code() == codes.OK {
+		killStatus = status.New(codes.Unavailable, "Operation was killed administratively").Proto()
+	}
 	switch filter := request.Filter.GetType().(type) {
 	case *buildqueuestate.KillOperationsRequest_Filter_OperationName:
 		for {
@@ -818,7 +829,7 @@ func (bq *InMemoryBuildQueue) KillOperations(ctx context.Context, request *build
 			// reacquiring the lock. Otherwise we retry.
 			bq.enter(bq.clock.Now())
 			if o == bq.operationsNameMap[filter.OperationName] {
-				o.task.complete(bq, &remoteexecution.ExecuteResponse{Status: request.Status}, false)
+				o.task.complete(bq, &remoteexecution.ExecuteResponse{Status: killStatus}, false)
 				bq.leave()
 				return &emptypb.Empty{}, nil
 			}
@@ -843,7 +854,7 @@ func (bq *InMemoryBuildQueue) KillOperations(ctx context.Context, request *build
 		if len(scq.workers) > 0 {
 			return nil, status.Error(codes.FailedPrecondition, "Cannot kill operations, as size class queue still has workers")
 		}
-		scq.rootInvocation.cancelAllQueuedOperations(bq, request.Status)
+		scq.rootInvocation.cancelAllQueuedOperations(bq, killStatus)
 		return &emptypb.Empty{}, nil
 	default:
 		return nil, status.Error(codes.InvalidArgument, "Unknown filter provided")
@@ -2554,7 +2565,7 @@ func (t *task) complete(bq *InMemoryBuildQueue, executeResponse *remoteexecution
 	// which may request that the task is re-executed.
 	pq := currentSCQ.platformQueue
 	var expectedDuration, timeout time.Duration
-	if code, actionResult := status.FromProto(executeResponse.Status).Code(), executeResponse.Result; code == codes.OK && actionResult.GetExitCode() == 0 {
+	if code, actionResult := status.FromProto(executeResponse.Status).Code(), executeResponse.Result; completedByWorker && code == codes.OK && actionResult.GetExitCode() == 0 {
 		// The task succeeded, but we're still getting
 		// instructed to run the task again for training
 		// purposes. If that happens, create a new task that
