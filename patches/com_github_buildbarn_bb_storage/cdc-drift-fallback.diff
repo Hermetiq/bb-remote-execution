@@ -1,0 +1,410 @@
+diff --git pkg/cas/get_bytes.go pkg/cas/get_bytes.go
+index 5f60a82..e7fbec0 100644
+--- pkg/cas/get_bytes.go
++++ pkg/cas/get_bytes.go
+@@ -25,12 +25,49 @@ func GetBytes(ctx context.Context, chunkBytesReader reader.Reader[[]byte], chunk
+ 		return nil, nil
+ 	}
+ 	if IsSingleChunk(params, d) {
+-		return chunkBytesReader.Read(ctx, d)
++		data, err := chunkBytesReader.Read(ctx, d)
++		if err == nil || !isNotFound(err) {
++			return data, err
++		}
++		// The blob may have been stored as multiple chunks using
++		// CDC parameters that differ from the current ones. Fall
++		// back to the chunk mapping, which is keyed by the blob
++		// digest and independent of the CDC parameters.
++		mapping, mappingErr := chunkMappingFetcher.FetchChunkMapping(ctx, d)
++		if mappingErr == nil {
++			return readBytesFromMapping(ctx, chunkBytesReader, d, mapping)
++		}
++		if !isNotFound(mappingErr) {
++			return nil, util.StatusWrap(mappingErr, "Could not fetch chunk mapping")
++		}
++		// The blob is absent from both storages. Preserve the
++		// original single chunk NotFound error so that callers
++		// observe the same failure as before the fallback.
++		return nil, err
++	}
++	mapping, mappingErr := chunkMappingFetcher.FetchChunkMapping(ctx, d)
++	if mappingErr == nil {
++		return readBytesFromMapping(ctx, chunkBytesReader, d, mapping)
+ 	}
+-	mapping, err := chunkMappingFetcher.FetchChunkMapping(ctx, d)
+-	if err != nil {
+-		return nil, util.StatusWrap(err, "Could not fetch chunk mapping")
++	if !isNotFound(mappingErr) {
++		return nil, util.StatusWrap(mappingErr, "Could not fetch chunk mapping")
+ 	}
++	// The blob may have been stored as a single chunk using CDC
++	// parameters that differ from the current ones. Fall back to the
++	// Chunk Storage, which keys single chunk blobs by the blob digest.
++	data, err := chunkBytesReader.Read(ctx, d)
++	if err == nil || !isNotFound(err) {
++		return data, err
++	}
++	// The blob is absent from both storages. Preserve the original
++	// chunk mapping NotFound error, wrapped as before the fallback.
++	return nil, util.StatusWrap(mappingErr, "Could not fetch chunk mapping")
++}
++
++// readBytesFromMapping concatenates the bytes of all chunks referenced by
++// the given chunk mapping into a freshly allocated byte slice of the
++// blob's advertised size.
++func readBytesFromMapping(ctx context.Context, chunkBytesReader reader.Reader[[]byte], d digest.Digest, mapping chunk.Mapping) ([]byte, error) {
+ 	ret := make([]byte, d.GetSizeBytes())
+ 	offset := 0
+ 	for i := range mapping.Length() {
+diff --git pkg/cas/get_reader.go pkg/cas/get_reader.go
+index e8ed7f8..4df08eb 100644
+--- pkg/cas/get_reader.go
++++ pkg/cas/get_reader.go
+@@ -17,6 +17,11 @@ import (
+ 
+ // GetReader returns an io.Reader that reads contents of a blob
+ // seeked to a specific offset.
++//
++// If the lookup of the storage layout hinted at by the current CDC
++// parameters returns NotFound, a fallback to the other storage is
++// performed, as the layout is not persisted with the blob and digests
++// are content addressed.
+ func GetReader(ctx context.Context, chunkBytesReader reader.Reader[[]byte], chunkMappingFetcher chunk.MappingFetcher, params *remoteexecution.RepMaxCdcParams, d digest.Digest, offset int64) (io.Reader, error) {
+ 	if offset < 0 || offset > d.GetSizeBytes() {
+ 		return nil, status.Errorf(codes.InvalidArgument, "Offset %d is outside of blob of size %s", offset, d)
+@@ -27,16 +32,51 @@ func GetReader(ctx context.Context, chunkBytesReader reader.Reader[[]byte], chun
+ 
+ 	if IsSingleChunk(params, d) {
+ 		chunkBytes, err := chunkBytesReader.Read(ctx, d)
+-		if err != nil {
++		if err == nil {
++			return bytes.NewReader(chunkBytes[offset:]), nil
++		}
++		if !isNotFound(err) {
+ 			return nil, err
+ 		}
+-		return bytes.NewReader(chunkBytes[offset:]), nil
++		// Fall back to the chunk mapping, as the blob may have
++		// been stored as multiple chunks under different CDC
++		// parameters.
++		mapping, mappingErr := chunkMappingFetcher.FetchChunkMapping(ctx, d)
++		if mappingErr == nil {
++			return newMappingReader(ctx, chunkBytesReader, d, mapping, offset)
++		}
++		if !isNotFound(mappingErr) {
++			return nil, util.StatusWrap(mappingErr, "Could not fetch chunk mapping")
++		}
++		// Absent from both storages. Preserve the original single
++		// chunk NotFound error.
++		return nil, err
+ 	}
+ 
+-	mapping, err := chunkMappingFetcher.FetchChunkMapping(ctx, d)
+-	if err != nil {
+-		return nil, util.StatusWrap(err, "Could not fetch chunk mapping")
++	mapping, mappingErr := chunkMappingFetcher.FetchChunkMapping(ctx, d)
++	if mappingErr == nil {
++		return newMappingReader(ctx, chunkBytesReader, d, mapping, offset)
++	}
++	if !isNotFound(mappingErr) {
++		return nil, util.StatusWrap(mappingErr, "Could not fetch chunk mapping")
+ 	}
++	// Fall back to a single chunk, as the blob may have been stored
++	// as a single chunk under different CDC parameters.
++	chunkBytes, err := chunkBytesReader.Read(ctx, d)
++	if err == nil {
++		return bytes.NewReader(chunkBytes[offset:]), nil
++	}
++	if !isNotFound(err) {
++		return nil, err
++	}
++	// Absent from both storages. Preserve the original chunk
++	// mapping NotFound error, wrapped as before the fallback.
++	return nil, util.StatusWrap(mappingErr, "Could not fetch chunk mapping")
++}
++
++// newMappingReader returns a reader that stitches together the chunks
++// referenced by the mapping, skipping the first offset bytes.
++func newMappingReader(ctx context.Context, chunkBytesReader reader.Reader[[]byte], d digest.Digest, mapping chunk.Mapping, offset int64) (io.Reader, error) {
+ 	index, chunkOffset := mapping.FindChunkOffset(uint64(offset))
+ 	offsetDigests := mapping.GetDigests(d.GetInstanceName())[index:]
+ 	r := chunk.NewReaderFromDigests(ctx, offsetDigests, chunkBytesReader)
+diff --git pkg/cas/into_writer.go pkg/cas/into_writer.go
+index 089253c..8e007ac 100644
+--- pkg/cas/into_writer.go
++++ pkg/cas/into_writer.go
+@@ -15,6 +15,11 @@ import (
+ 
+ // IntoWriter streams the chunks of a blob directly into the provided
+ // io.Writer from the specified offset.
++//
++// If the lookup of the storage layout hinted at by the current CDC
++// parameters returns NotFound, a fallback to the other storage is
++// performed, as the layout is not persisted with the blob and digests
++// are content addressed.
+ func IntoWriter(ctx context.Context, chunkBytesReader reader.Reader[[]byte], chunkMappingFetcher chunk.MappingFetcher, params *remoteexecution.RepMaxCdcParams, d digest.Digest, offset int64, w io.Writer) error {
+ 	if offset < 0 || offset > d.GetSizeBytes() {
+ 		return status.Errorf(codes.InvalidArgument, "Invalid offset %d for digest %s", offset, d)
+@@ -25,19 +30,57 @@ func IntoWriter(ctx context.Context, chunkBytesReader reader.Reader[[]byte], chu
+ 
+ 	if IsSingleChunk(params, d) {
+ 		chunkData, err := chunkBytesReader.Read(ctx, d)
+-		if err != nil {
++		if err == nil {
++			if _, err := w.Write(chunkData[offset:]); err != nil {
++				return err
++			}
++			return nil
++		}
++		if !isNotFound(err) {
+ 			return err
+ 		}
++		// Fall back to the chunk mapping, as the blob may have
++		// been stored as multiple chunks under different CDC
++		// parameters.
++		mapping, mappingErr := chunkMappingFetcher.FetchChunkMapping(ctx, d)
++		if mappingErr == nil {
++			return writeMappingIntoWriter(ctx, chunkBytesReader, d, mapping, offset, w)
++		}
++		if !isNotFound(mappingErr) {
++			return mappingErr
++		}
++		// Absent from both storages. Preserve the original single
++		// chunk NotFound error.
++		return err
++	}
++
++	mapping, mappingErr := chunkMappingFetcher.FetchChunkMapping(ctx, d)
++	if mappingErr == nil {
++		return writeMappingIntoWriter(ctx, chunkBytesReader, d, mapping, offset, w)
++	}
++	if !isNotFound(mappingErr) {
++		return mappingErr
++	}
++	// Fall back to a single chunk, as the blob may have been stored
++	// as a single chunk under different CDC parameters.
++	chunkData, err := chunkBytesReader.Read(ctx, d)
++	if err == nil {
+ 		if _, err := w.Write(chunkData[offset:]); err != nil {
+ 			return err
+ 		}
+ 		return nil
+ 	}
+-
+-	mapping, err := chunkMappingFetcher.FetchChunkMapping(ctx, d)
+-	if err != nil {
++	if !isNotFound(err) {
+ 		return err
+ 	}
++	// Absent from both storages. Preserve the original chunk
++	// mapping NotFound error, as before the fallback.
++	return mappingErr
++}
++
++// writeMappingIntoWriter streams the chunks referenced by the mapping
++// into w, starting at the given byte offset within the blob.
++func writeMappingIntoWriter(ctx context.Context, chunkBytesReader reader.Reader[[]byte], d digest.Digest, mapping chunk.Mapping, offset int64, w io.Writer) error {
+ 	index, chunkOffset := mapping.FindChunkOffset(uint64(offset))
+ 	for ; index < mapping.Length(); index++ {
+ 		chunkData, err := chunkBytesReader.Read(ctx, mapping.GetDigestAtIndex(d.GetInstanceName(), index))
+diff --git pkg/cas/is_single_chunk.go pkg/cas/is_single_chunk.go
+index d3abbbe..244317f 100644
+--- pkg/cas/is_single_chunk.go
++++ pkg/cas/is_single_chunk.go
+@@ -3,9 +3,27 @@ package cas
+ import (
+ 	remoteexecution "github.com/bazelbuild/remote-apis/build/bazel/remote/execution/v2"
+ 	"github.com/buildbarn/bb-storage/pkg/digest"
++
++	"google.golang.org/grpc/codes"
++	"google.golang.org/grpc/status"
+ )
+ 
+ // IsSingleChunk checks if a digest is represented by a single chunk.
+ func IsSingleChunk(params *remoteexecution.RepMaxCdcParams, d digest.Digest) bool {
+ 	return d.GetSizeBytes() < 2*int64(params.MinChunkSizeBytes)
+ }
++
++// isNotFound reports whether the given error carries a NotFound gRPC
++// status code. It is used by the read entry points to decide whether a
++// failed lookup in the storage layout that was hinted at by the
++// current CDC parameters warrants a fallback to the other storage (see
++// the read fallback handling on ReadBlobAt, GetBytes, GetReader,
++// IntoWriter and StreamReader). Because the single chunk versus chunked
++// layout of a blob is not persisted with the blob itself, a change in
++// the advertised MinChunkSizeBytes between write and read time may cause
++// the hinted lookup to miss even though the bytes are fully present in
++// the other storage. Digests are content addressed, so such a fallback
++// probe is unambiguous.
++func isNotFound(err error) bool {
++	return status.Code(err) == codes.NotFound
++}
+diff --git pkg/cas/read_blob_at.go pkg/cas/read_blob_at.go
+index 4dea65c..2aabf91 100644
+--- pkg/cas/read_blob_at.go
++++ pkg/cas/read_blob_at.go
+@@ -23,6 +23,13 @@ import (
+ // fetch. For larger blobs only the chunks covering the requested
+ // range are fetched, so random access reads do not stream the full
+ // blob.
++//
++// The single chunk versus chunked layout of a blob is not persisted
++// with the blob, so it is possible for the layout hinted at by the
++// current CDC parameters to disagree with the layout that was used at
++// write time. When the primary lookup returns NotFound, a fallback to
++// the other storage is performed, as digests are content addressed and
++// the actual storage location of the blob is unambiguous.
+ func ReadBlobAt(ctx context.Context, chunkBytesReader reader.Reader[[]byte], chunkMappingFetcher chunk.MappingFetcher, params *remoteexecution.RepMaxCdcParams, d digest.Digest, buf []byte, offset int64) (int, error) {
+ 	if offset < 0 || offset > d.GetSizeBytes() {
+ 		return 0, status.Errorf(codes.InvalidArgument, "Offset %d is outside of blob %s", offset, d)
+@@ -36,20 +43,60 @@ func ReadBlobAt(ctx context.Context, chunkBytesReader reader.Reader[[]byte], chu
+ 
+ 	if IsSingleChunk(params, d) {
+ 		chunkData, err := chunkBytesReader.Read(ctx, d)
+-		if err != nil {
++		if err == nil {
++			n := copy(buf, chunkData[offset:])
++			if n < len(buf) {
++				return n, io.EOF
++			}
++			return n, nil
++		}
++		if !isNotFound(err) {
+ 			return 0, err
+ 		}
++		// Fall back to the chunk mapping, as the blob may have
++		// been stored as multiple chunks under different CDC
++		// parameters.
++		mapping, mappingErr := chunkMappingFetcher.FetchChunkMapping(ctx, d)
++		if mappingErr == nil {
++			return readBlobAtFromMapping(ctx, chunkBytesReader, d, mapping, buf, offset)
++		}
++		if !isNotFound(mappingErr) {
++			return 0, util.StatusWrap(mappingErr, "Could not fetch chunk mapping")
++		}
++		// Absent from both storages. Preserve the original single
++		// chunk NotFound error.
++		return 0, err
++	}
++
++	mapping, mappingErr := chunkMappingFetcher.FetchChunkMapping(ctx, d)
++	if mappingErr == nil {
++		return readBlobAtFromMapping(ctx, chunkBytesReader, d, mapping, buf, offset)
++	}
++	if !isNotFound(mappingErr) {
++		return 0, util.StatusWrap(mappingErr, "Could not fetch chunk mapping")
++	}
++	// Fall back to a single chunk, as the blob may have been stored
++	// as a single chunk under different CDC parameters.
++	chunkData, err := chunkBytesReader.Read(ctx, d)
++	if err == nil {
+ 		n := copy(buf, chunkData[offset:])
+ 		if n < len(buf) {
+ 			return n, io.EOF
+ 		}
+ 		return n, nil
+ 	}
+-
+-	mapping, err := chunkMappingFetcher.FetchChunkMapping(ctx, d)
+-	if err != nil {
+-		return 0, util.StatusWrap(err, "Could not fetch chunk mapping")
++	if !isNotFound(err) {
++		return 0, err
+ 	}
++	// Absent from both storages. Preserve the original chunk
++	// mapping NotFound error, wrapped as before the fallback.
++	return 0, util.StatusWrap(mappingErr, "Could not fetch chunk mapping")
++}
++
++// readBlobAtFromMapping fills buf with the bytes of the chunks
++// referenced by mapping, starting at the given byte offset within the
++// blob. It follows the same io.ReaderAt semantics as ReadBlobAt.
++func readBlobAtFromMapping(ctx context.Context, chunkBytesReader reader.Reader[[]byte], d digest.Digest, mapping chunk.Mapping, buf []byte, offset int64) (int, error) {
+ 	index, chunkOffset := mapping.FindChunkOffset(uint64(offset))
+ 
+ 	n := 0
+diff --git pkg/cas/stream_reader.go pkg/cas/stream_reader.go
+index 76036ea..9132066 100644
+--- pkg/cas/stream_reader.go
++++ pkg/cas/stream_reader.go
+@@ -5,10 +5,10 @@ import (
+ 	"context"
+ 	"io"
+ 
++	"github.com/buildbarn/bb-storage/pkg/blobstore/chunk"
+ 	"github.com/buildbarn/bb-storage/pkg/cas/reader"
+ 	"github.com/buildbarn/bb-storage/pkg/digest"
+ 	"github.com/buildbarn/bb-storage/pkg/util"
+-
+ 	"google.golang.org/grpc/codes"
+ 	"google.golang.org/grpc/status"
+ )
+@@ -48,22 +48,62 @@ func (r *storageBackedStreamReader) ReadStream(ctx context.Context, d digest.Dig
+ 		// key under which it is stored, so its contents cannot
+ 		// mismatch.
+ 		chunkBytes, err := r.readInfo.ChunkBytesReader.Read(ctx, d)
+-		if err != nil {
++		if err == nil {
++			return bytes.NewReader(chunkBytes), nil
++		}
++		if !isNotFound(err) {
+ 			return nil, err
+ 		}
++		// Fall back to the chunk mapping, as the blob may have
++		// been stored as multiple chunks under different CDC
++		// parameters.
++		mapping, mappingErr := r.readInfo.ChunkMappingFetcher.FetchChunkMapping(ctx, d)
++		if mappingErr == nil {
++			return newValidatingMappingReader(ctx, r.readInfo.ChunkBytesReader, d, mapping), nil
++		}
++		if !isNotFound(mappingErr) {
++			return nil, util.StatusWrap(mappingErr, "Could not fetch chunk mapping")
++		}
++		// Absent from both storages. Preserve the original single
++		// chunk NotFound error.
++		return nil, err
++	}
++	mapping, mappingErr := r.readInfo.ChunkMappingFetcher.FetchChunkMapping(ctx, d)
++	if mappingErr == nil {
++		return newValidatingMappingReader(ctx, r.readInfo.ChunkBytesReader, d, mapping), nil
++	}
++	if !isNotFound(mappingErr) {
++		return nil, util.StatusWrap(mappingErr, "Could not fetch chunk mapping")
++	}
++	// Fall back to a single chunk, as the blob may have been stored
++	// as a single chunk under different CDC parameters.
++	chunkBytes, err := r.readInfo.ChunkBytesReader.Read(ctx, d)
++	if err == nil {
++		// The digest of a blob stored as a single chunk is the
++		// key under which it is stored, so its contents cannot
++		// mismatch.
+ 		return bytes.NewReader(chunkBytes), nil
+ 	}
+-	mapping, err := r.readInfo.ChunkMappingFetcher.FetchChunkMapping(ctx, d)
+-	if err != nil {
+-		return nil, util.StatusWrap(err, "Could not fetch chunk mapping")
++	if !isNotFound(err) {
++		return nil, err
+ 	}
++	// Absent from both storages. Preserve the original chunk
++	// mapping NotFound error, wrapped as before the fallback.
++	return nil, util.StatusWrap(mappingErr, "Could not fetch chunk mapping")
++}
++
++// newValidatingMappingReader returns a reader that stitches together
++// the contents of a blob based on an ordered mapping of chunk digests.
++// The chunks are required to concatenate to the blob digest, which is
++// verified upon the final chunk of the mapping being fetched.
++func newValidatingMappingReader(ctx context.Context, chunkBytesReader reader.Reader[[]byte], d digest.Digest, mapping chunk.Mapping) io.Reader {
+ 	return &validatingMappingReader{
+ 		ctx:              ctx,
+-		chunkBytesReader: r.readInfo.ChunkBytesReader,
++		chunkBytesReader: chunkBytesReader,
+ 		chunkDigests:     mapping.GetDigests(d.GetInstanceName()),
+ 		blobDigest:       d,
+ 		digestGenerator:  d.GetDigestFunction().NewGenerator(d.GetSizeBytes()),
+-	}, nil
++	}
+ }
+ 
+ // validatingMappingReader is an io.Reader that stitches together the

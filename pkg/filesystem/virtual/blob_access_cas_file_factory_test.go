@@ -120,6 +120,12 @@ func TestBlobAccessCASFileFactoryVirtualRead(t *testing.T) {
 				return chunk.Mapping{}, status.Error(codes.NotFound, "Blob not found")
 			},
 		)
+		// As the chunk mapping is absent, the reader falls back to
+		// reading the blob as a single chunk from the Chunk Storage.
+		// That probe also misses for a genuinely absent blob, so the
+		// read still fails with the original "Could not fetch chunk
+		// mapping" NotFound error.
+		chunkBytesReader.EXPECT().Read(gomock.Any(), helloWorldDigest).Return(nil, status.Error(codes.NotFound, "Blob not found"))
 		errorLogger.EXPECT().Log(gomock.Any()).DoAndReturn(func(err error) {
 			// NotFound errors are converted to FAILED_PRECONDITION,
 			// with a PreconditionFailure that names the missing
