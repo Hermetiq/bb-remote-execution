@@ -31,13 +31,33 @@ go_test(
     srcs = [
         "bitmap_sector_allocator_test.go",
         "block_device_backed_file_pool_test.go",
+        "configuration_test.go",
         "empty_file_pool_test.go",
         "quota_enforcing_file_pool_test.go",
-    ],
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "configuration_oversized_unix_test.go",
+        ],
+        "@rules_go//go/platform:darwin": [
+            "configuration_oversized_unix_test.go",
+        ],
+        "@rules_go//go/platform:freebsd": [
+            "configuration_oversized_unix_test.go",
+        ],
+        "@rules_go//go/platform:ios": [
+            "configuration_oversized_unix_test.go",
+        ],
+        "@rules_go//go/platform:linux": [
+            "configuration_oversized_unix_test.go",
+        ],
+        "//conditions:default": [],
+    }),
     deps = [
         ":pool",
         "//internal/mock",
+        "//pkg/proto/configuration/filesystem",
         "@com_github_buildbarn_bb_storage//pkg/filesystem",
+        "@com_github_buildbarn_bb_storage//pkg/proto/configuration/blockdevice",
         "@com_github_buildbarn_bb_storage//pkg/testutil",
         "@com_github_stretchr_testify//require",
         "@org_golang_google_grpc//codes",

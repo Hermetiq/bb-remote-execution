@@ -29,7 +29,7 @@ func NewFilePoolFromConfiguration(configuration *pb.FilePoolConfiguration) (File
 			return nil, util.StatusWrap(err, "Failed to create block device")
 		}
 		if sectorCount > math.MaxUint32 {
-			return nil, util.StatusWrapf(err, "Block device has %d sectors, while only %d may be addressed", sectorCount, uint32(math.MaxUint32))
+			return nil, status.Errorf(codes.InvalidArgument, "Block device has %d sectors, while only %d may be addressed", sectorCount, uint32(math.MaxUint32))
 		}
 		filePool = NewBlockDeviceBackedFilePool(
 			blockDevice,
