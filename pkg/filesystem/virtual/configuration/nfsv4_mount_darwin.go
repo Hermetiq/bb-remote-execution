@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"context"
 	"io"
-	"log"
 	"net"
 	"os"
 	"os/exec"
@@ -70,21 +69,7 @@ func (m *nfsv4Mount) mount(terminationGroup program.Group, rpcServer *rpcserver.
 	}
 	// TODO: Run this as part of the program.Group, so that it gets
 	// cleaned up upon shutdown.
-	go func() {
-		for {
-			c, err := sock.Accept()
-			if err != nil {
-				log.Print("Got accept error: ", err)
-			}
-			go func() {
-				err := rpcServer.HandleConnection(c, c)
-				c.Close()
-				if err != nil {
-					log.Print("Failure handling NFSv4 connection: ", err)
-				}
-			}()
-		}
-	}()
+	go nfsv4ServeConnections(sock, rpcServer, nfsv4AcceptErrorBackoff)
 
 	// Construct attributes that are provided to mount(2). For NFS,
 	// these attributes are stored in an XDR message. Similar to how
