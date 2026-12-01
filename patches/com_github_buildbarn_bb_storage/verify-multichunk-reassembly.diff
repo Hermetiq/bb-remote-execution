@@ -1,0 +1,776 @@
+diff --git pkg/cas/get_bytes.go pkg/cas/get_bytes.go
+--- pkg/cas/get_bytes.go
++++ pkg/cas/get_bytes.go
+@@ -15,6 +15,15 @@ import (
+ 
+ // GetBytes returns the bytes of a digest from the CAS as a byteslice.
+ // An error is returned if the digest is larger than maximumSizeBytes.
++//
++// Blobs that are stored as a single chunk are addressed by their own
++// digest, which makes their contents self-authenticating. Blobs that
++// are stored as multiple chunks are reassembled from a chunk mapping
++// and verified against the requested digest, mirroring the guarantee
++// provided by StreamReader. Reads that don't compose to the digest
++// (e.g. because the chunk mapping is wrong, or a chunk reads
++// short/long) fail with a digest or size mismatch error instead of
++// returning silently corrupted bytes.
+ func GetBytes(ctx context.Context, chunkBytesReader reader.Reader[[]byte], chunkMappingFetcher chunk.MappingFetcher, params *remoteexecution.RepMaxCdcParams, d digest.Digest, maximumSizeBytes int64) ([]byte, error) {
+ 	if d.GetSizeBytes() > maximumSizeBytes {
+ 		return nil, status.Errorf(codes.InvalidArgument, "Digest size of %d bytes exceeds maximum size of %d bytes", d.GetSizeBytes(), maximumSizeBytes)
+@@ -33,13 +42,31 @@ func GetBytes(ctx context.Context, chunkBytesReader reader.Reader[[]byte], chunk
+ 	}
+ 	ret := make([]byte, d.GetSizeBytes())
+ 	offset := 0
++	instanceName := d.GetInstanceName()
+ 	for i := range mapping.Length() {
+-		chunkBytes, err := chunkBytesReader.Read(ctx, mapping.GetDigestAtIndex(d.GetInstanceName(), i))
++		chunkDigest := mapping.GetDigestAtIndex(instanceName, i)
++		chunkBytes, err := chunkBytesReader.Read(ctx, chunkDigest)
+ 		if err != nil {
+ 			return nil, util.StatusWrap(err, "Could not fetch chunk")
+ 		}
++		if int64(len(chunkBytes)) != chunkDigest.GetSizeBytes() {
++			return nil, status.Errorf(codes.Internal, "Chunk at index %d of %s has size %d bytes, while %d bytes were expected", i, d, len(chunkBytes), chunkDigest.GetSizeBytes())
++		}
++		if int64(offset+len(chunkBytes)) > d.GetSizeBytes() {
++			return nil, status.Errorf(codes.Internal, "Chunk at index %d of %s causes the reassembled blob to exceed its declared size of %d bytes", i, d, d.GetSizeBytes())
++		}
+ 		copy(ret[offset:], chunkBytes)
+ 		offset += len(chunkBytes)
+ 	}
++	if int64(offset) != d.GetSizeBytes() {
++		return nil, status.Errorf(codes.Internal, "Reassembled blob %s has size %d bytes, while %d bytes were expected", d, offset, d.GetSizeBytes())
++	}
++	digestGenerator := d.GetDigestFunction().NewGenerator(d.GetSizeBytes())
++	if _, err := digestGenerator.Write(ret); err != nil {
++		return nil, status.Error(codes.Internal, "Failed to compute digest of blob")
++	}
++	if actual := digestGenerator.Sum(); actual != d {
++		return nil, status.Errorf(codes.Internal, "Blob digest mismatch, advertised %s, actual %s", d, actual)
++	}
+ 	return ret, nil
+ }
+diff --git pkg/cas/into_writer.go pkg/cas/into_writer.go
+--- pkg/cas/into_writer.go
++++ pkg/cas/into_writer.go
+@@ -15,6 +15,15 @@ import (
+ 
+ // IntoWriter streams the chunks of a blob directly into the provided
+ // io.Writer from the specified offset.
++//
++// Blobs that are stored as a single chunk are addressed by their own
++// digest, which makes their contents self-authenticating. When the
++// entire blob is streamed (i.e. offset is zero), the reassembled bytes
++// of a multi-chunk blob are additionally verified against the requested
++// digest, mirroring the guarantee provided by StreamReader. Reads that
++// don't compose to the digest (e.g. because the chunk mapping is wrong,
++// or a chunk reads short/long) fail with a digest or size mismatch
++// error instead of returning silently corrupted bytes.
+ func IntoWriter(ctx context.Context, chunkBytesReader reader.Reader[[]byte], chunkMappingFetcher chunk.MappingFetcher, params *remoteexecution.RepMaxCdcParams, d digest.Digest, offset int64, w io.Writer) error {
+ 	if offset < 0 || offset > d.GetSizeBytes() {
+ 		return status.Errorf(codes.InvalidArgument, "Invalid offset %d for digest %s", offset, d)
+@@ -38,18 +47,47 @@ func IntoWriter(ctx context.Context, chunkBytesReader reader.Reader[[]byte], chu
+ 	if err != nil {
+ 		return err
+ 	}
++	instanceName := d.GetInstanceName()
+ 	index, chunkOffset := mapping.FindChunkOffset(uint64(offset))
++	// When the entire blob is written, the bytes streamed through the
++	// digest generator correspond to the full blob, allowing the result
++	// to be verified against d. For partial writes (offset > 0) only a
++	// suffix is observed, so a digest check cannot be performed; the size
++	// checks below still prevent silent corruption from short or long
++	// chunk reads.
++	var digestGenerator *digest.Generator
++	if offset == 0 {
++		digestGenerator = d.GetDigestFunction().NewGenerator(d.GetSizeBytes())
++	}
++	bytesWritten := int64(0)
++	expectedBytesWritten := d.GetSizeBytes() - offset
+ 	for ; index < mapping.Length(); index++ {
+-		chunkData, err := chunkBytesReader.Read(ctx, mapping.GetDigestAtIndex(d.GetInstanceName(), index))
++		chunkDigest := mapping.GetDigestAtIndex(instanceName, index)
++		chunkData, err := chunkBytesReader.Read(ctx, chunkDigest)
+ 		if err != nil {
+ 			return err
+ 		}
+-
++		if int64(len(chunkData)) != chunkDigest.GetSizeBytes() {
++			return status.Errorf(codes.Internal, "Chunk at index %d of %s has size %d bytes, while %d bytes were expected", index, d, len(chunkData), chunkDigest.GetSizeBytes())
++		}
+ 		if _, err := w.Write(chunkData[chunkOffset:]); err != nil {
+ 			return err
+ 		}
++		if digestGenerator != nil {
++			if _, err := digestGenerator.Write(chunkData[chunkOffset:]); err != nil {
++				return status.Error(codes.Internal, "Failed to compute digest of blob")
++			}
++		}
++		bytesWritten += int64(len(chunkData) - int(chunkOffset))
+ 		chunkOffset = 0
+ 	}
+-
++	if bytesWritten != expectedBytesWritten {
++		return status.Errorf(codes.Internal, "Reassembled blob %s has size %d bytes, while %d bytes were expected", d, bytesWritten+offset, d.GetSizeBytes())
++	}
++	if digestGenerator != nil {
++		if actual := digestGenerator.Sum(); actual != d {
++			return status.Errorf(codes.Internal, "Blob digest mismatch, advertised %s, actual %s", d, actual)
++		}
++	}
+ 	return nil
+ }
+diff --git pkg/cas/read_blob_at.go pkg/cas/read_blob_at.go
+--- pkg/cas/read_blob_at.go
++++ pkg/cas/read_blob_at.go
+@@ -23,6 +23,12 @@ import (
+ // fetch. For larger blobs only the chunks covering the requested
+ // range are fetched, so random access reads do not stream the full
+ // blob.
++//
++// Blobs that are stored as a single chunk are addressed by their own
++// digest, which makes their contents self-authenticating. For larger
++// blobs each fetched chunk is required to have the size declared by the
++// chunk mapping, so that short or long chunk reads fail with a size
++// mismatch error instead of returning silently corrupted bytes.
+ func ReadBlobAt(ctx context.Context, chunkBytesReader reader.Reader[[]byte], chunkMappingFetcher chunk.MappingFetcher, params *remoteexecution.RepMaxCdcParams, d digest.Digest, buf []byte, offset int64) (int, error) {
+ 	if offset < 0 || offset > d.GetSizeBytes() {
+ 		return 0, status.Errorf(codes.InvalidArgument, "Offset %d is outside of blob %s", offset, d)
+@@ -50,14 +56,19 @@ func ReadBlobAt(ctx context.Context, chunkBytesReader reader.Reader[[]byte], chu
+ 	if err != nil {
+ 		return 0, util.StatusWrap(err, "Could not fetch chunk mapping")
+ 	}
++	instanceName := d.GetInstanceName()
+ 	index, chunkOffset := mapping.FindChunkOffset(uint64(offset))
+ 
+ 	n := 0
+ 	for n < len(buf) && index < mapping.Length() {
+-		chunkBytes, err := chunkBytesReader.Read(ctx, mapping.GetDigestAtIndex(d.GetInstanceName(), index))
++		chunkDigest := mapping.GetDigestAtIndex(instanceName, index)
++		chunkBytes, err := chunkBytesReader.Read(ctx, chunkDigest)
+ 		if err != nil {
+ 			return n, util.StatusWrap(err, "Could not fetch chunk")
+ 		}
++		if int64(len(chunkBytes)) != chunkDigest.GetSizeBytes() {
++			return n, status.Errorf(codes.Internal, "Chunk at index %d of %s has size %d bytes, while %d bytes were expected", index, d, len(chunkBytes), chunkDigest.GetSizeBytes())
++		}
+ 		n += copy(buf[n:], chunkBytes[chunkOffset:])
+ 		chunkOffset = 0
+ 		index++
+diff --git pkg/cas/BUILD.bazel pkg/cas/BUILD.bazel
+--- pkg/cas/BUILD.bazel
++++ pkg/cas/BUILD.bazel
+@@ -42,7 +42,11 @@ go_test(
+     name = "cas_test",
+     srcs = [
+         "empty_blob_test.go",
++        "get_bytes_test.go",
++        "into_writer_test.go",
++        "message_reader_test.go",
+         "nested_blob_replicator_test.go",
++        "read_blob_at_test.go",
+         "reader_putter_test.go",
+         "stream_reader_test.go",
+     ],
+diff --git pkg/cas/get_bytes_test.go pkg/cas/get_bytes_test.go
+new file mode 100644
+--- /dev/null
++++ pkg/cas/get_bytes_test.go
+@@ -0,0 +1,171 @@
++package cas_test
++
++import (
++	"context"
++	"testing"
++
++	remoteexecution "github.com/bazelbuild/remote-apis/build/bazel/remote/execution/v2"
++	"github.com/buildbarn/bb-storage/internal/mock"
++	"github.com/buildbarn/bb-storage/pkg/blobstore/chunk"
++	"github.com/buildbarn/bb-storage/pkg/cas"
++	"github.com/buildbarn/bb-storage/pkg/digest"
++	"github.com/buildbarn/bb-storage/pkg/testutil"
++	"github.com/stretchr/testify/require"
++
++	"google.golang.org/grpc/codes"
++	"google.golang.org/grpc/status"
++
++	"go.uber.org/mock/gomock"
++)
++
++// multiChunkTestBlobs holds the digests and chunk data that are shared
++// across the multi-chunk GetBytes/IntoWriter/ReadBlobAt tests. The
++// chunks "hello" and "world" concatenate to "helloworld".
++var (
++	helloDigest = digest.MustNewDigest("instance", remoteexecution.DigestFunction_MD5, "5d41402abc4b2a76b9719d911017c592", 5)
++	worldDigest = digest.MustNewDigest("instance", remoteexecution.DigestFunction_MD5, "7d793037a0760186574b0282f2f435e7", 5)
++	// helloworldDigest is the correct digest of the reassembled blob.
++	helloworldDigest = digest.MustNewDigest("instance", remoteexecution.DigestFunction_MD5, "fc5e038d38a57032085441e7fe7010b0", 10)
++	// poisonedDigest is the digest of "helloWORLD". A well formed
++	// mapping whose chunks concatenate to "helloworld" does not compose
++	// to this digest, modelling a poisoned CMS key.
++	poisonedDigest   = digest.MustNewDigest("instance", remoteexecution.DigestFunction_MD5, "23d39d0efc1654475821e6e4601aedb5", 10)
++	multiChunkParams = &remoteexecution.RepMaxCdcParams{MinChunkSizeBytes: 1, HorizonSizeBytes: 2}
++)
++
++func TestGetBytesExceedsMaximumSize(t *testing.T) {
++	ctrl, ctx := gomock.WithContext(context.Background(), t)
++	chunkBytesReader := mock.NewMockReader[[]byte](ctrl)
++	chunkMappingFetcher := mock.NewMockMappingFetcher(ctrl)
++
++	d := helloworldDigest
++	_, err := cas.GetBytes(ctx, chunkBytesReader, chunkMappingFetcher, multiChunkParams, d, 5)
++	testutil.RequireEqualStatus(t, status.Errorf(codes.InvalidArgument, "Digest size of %d bytes exceeds maximum size of %d bytes", d.GetSizeBytes(), int64(5)), err)
++}
++
++func TestGetBytesSingleChunk(t *testing.T) {
++	ctrl, ctx := gomock.WithContext(context.Background(), t)
++	chunkBytesReader := mock.NewMockReader[[]byte](ctrl)
++	chunkMappingFetcher := mock.NewMockMappingFetcher(ctrl)
++
++	data := []byte("Hello")
++	// A single chunk is stored under the blob's own digest, so its
++	// contents are self-authenticating and no mapping is consulted.
++	d := digest.MustNewDigest("instance", remoteexecution.DigestFunction_MD5, "8b1a9953c4611296a827abf8c47804d7", 5)
++	params := &remoteexecution.RepMaxCdcParams{MinChunkSizeBytes: 64, HorizonSizeBytes: 128}
++	chunkBytesReader.EXPECT().Read(ctx, d).Return(data, nil)
++
++	got, err := cas.GetBytes(ctx, chunkBytesReader, chunkMappingFetcher, params, d, 1024)
++	require.NoError(t, err)
++	require.Equal(t, data, got)
++}
++
++func TestGetBytesMultiChunkSuccess(t *testing.T) {
++	ctrl, ctx := gomock.WithContext(context.Background(), t)
++	chunkBytesReader := mock.NewMockReader[[]byte](ctrl)
++	chunkMappingFetcher := mock.NewMockMappingFetcher(ctrl)
++
++	d := helloworldDigest
++	mapping, err := chunk.NewMappingFromDigests([]digest.Digest{helloDigest, worldDigest}, 10, true)
++	require.NoError(t, err)
++	chunkMappingFetcher.EXPECT().FetchChunkMapping(ctx, d).Return(mapping, nil)
++	gomock.InOrder(
++		chunkBytesReader.EXPECT().Read(ctx, helloDigest).Return([]byte("hello"), nil),
++		chunkBytesReader.EXPECT().Read(ctx, worldDigest).Return([]byte("world"), nil),
++	)
++
++	got, err := cas.GetBytes(ctx, chunkBytesReader, chunkMappingFetcher, multiChunkParams, d, 1024)
++	require.NoError(t, err)
++	require.Equal(t, []byte("helloworld"), got)
++}
++
++func TestGetBytesMultiChunkValidatesDigest(t *testing.T) {
++	ctrl, ctx := gomock.WithContext(context.Background(), t)
++	chunkBytesReader := mock.NewMockReader[[]byte](ctrl)
++	chunkMappingFetcher := mock.NewMockMappingFetcher(ctrl)
++
++	// The chunks concatenate to "helloworld", while d is the digest of
++	// "helloWORLD". This models a poisoned CMS key: a well formed
++	// mapping whose chunks do not compose to the advertised digest.
++	d := poisonedDigest
++	mapping, err := chunk.NewMappingFromDigests([]digest.Digest{helloDigest, worldDigest}, 10, true)
++	require.NoError(t, err)
++	chunkMappingFetcher.EXPECT().FetchChunkMapping(ctx, d).Return(mapping, nil)
++	gomock.InOrder(
++		chunkBytesReader.EXPECT().Read(ctx, helloDigest).Return([]byte("hello"), nil),
++		chunkBytesReader.EXPECT().Read(ctx, worldDigest).Return([]byte("world"), nil),
++	)
++
++	got, err := cas.GetBytes(ctx, chunkBytesReader, chunkMappingFetcher, multiChunkParams, d, 1024)
++	testutil.RequireEqualStatus(t, status.Errorf(codes.Internal, "Blob digest mismatch, advertised %s, actual %s", d, helloworldDigest), err)
++	require.Nil(t, got)
++}
++
++func TestGetBytesMultiChunkShortChunk(t *testing.T) {
++	ctrl, ctx := gomock.WithContext(context.Background(), t)
++	chunkBytesReader := mock.NewMockReader[[]byte](ctrl)
++	chunkMappingFetcher := mock.NewMockMappingFetcher(ctrl)
++
++	d := helloworldDigest
++	mapping, err := chunk.NewMappingFromDigests([]digest.Digest{helloDigest, worldDigest}, 10, true)
++	require.NoError(t, err)
++	chunkMappingFetcher.EXPECT().FetchChunkMapping(ctx, d).Return(mapping, nil)
++	// The first chunk reads short: 4 bytes are returned for a chunk
++	// whose declared size is 5. Without the fix this would silently
++	// zero-fill the trailing byte and return corrupted bytes. The
++	// mapping's chunk list is the trusted index that declares this
++	// chunk to be 5 bytes long.
++	chunkBytesReader.EXPECT().Read(ctx, helloDigest).Return([]byte("hell"), nil)
++
++	got, err := cas.GetBytes(ctx, chunkBytesReader, chunkMappingFetcher, multiChunkParams, d, 1024)
++	testutil.RequireEqualStatus(t, status.Errorf(codes.Internal, "Chunk at index %d of %s has size %d bytes, while %d bytes were expected", 0, d, len("hell"), helloDigest.GetSizeBytes()), err)
++	require.Nil(t, got)
++}
++
++func TestGetBytesMultiChunkLongChunk(t *testing.T) {
++	ctrl, ctx := gomock.WithContext(context.Background(), t)
++	chunkBytesReader := mock.NewMockReader[[]byte](ctrl)
++	chunkMappingFetcher := mock.NewMockMappingFetcher(ctrl)
++
++	d := helloworldDigest
++	mapping, err := chunk.NewMappingFromDigests([]digest.Digest{helloDigest, worldDigest}, 10, true)
++	require.NoError(t, err)
++	chunkMappingFetcher.EXPECT().FetchChunkMapping(ctx, d).Return(mapping, nil)
++	// The first chunk reads long: 6 bytes are returned for a chunk
++	// whose declared size is 5. Without the fix this would silently
++	// overflow the reassembled offset and produce corrupted bytes.
++	chunkBytesReader.EXPECT().Read(ctx, helloDigest).Return([]byte("hello!"), nil)
++
++	got, err := cas.GetBytes(ctx, chunkBytesReader, chunkMappingFetcher, multiChunkParams, d, 1024)
++	testutil.RequireEqualStatus(t, status.Errorf(codes.Internal, "Chunk at index %d of %s has size %d bytes, while %d bytes were expected", 0, d, len("hello!"), helloDigest.GetSizeBytes()), err)
++	require.Nil(t, got)
++}
++
++func TestGetBytesFetchChunkMappingError(t *testing.T) {
++	ctrl, ctx := gomock.WithContext(context.Background(), t)
++	chunkBytesReader := mock.NewMockReader[[]byte](ctrl)
++	chunkMappingFetcher := mock.NewMockMappingFetcher(ctrl)
++
++	d := helloworldDigest
++	chunkMappingFetcher.EXPECT().FetchChunkMapping(ctx, d).Return(chunk.Mapping{}, status.Error(codes.NotFound, "Mapping not found"))
++
++	got, err := cas.GetBytes(ctx, chunkBytesReader, chunkMappingFetcher, multiChunkParams, d, 1024)
++	testutil.RequireEqualStatus(t, status.Error(codes.NotFound, "Could not fetch chunk mapping: Mapping not found"), err)
++	require.Nil(t, got)
++}
++
++func TestGetBytesFetchChunkError(t *testing.T) {
++	ctrl, ctx := gomock.WithContext(context.Background(), t)
++	chunkBytesReader := mock.NewMockReader[[]byte](ctrl)
++	chunkMappingFetcher := mock.NewMockMappingFetcher(ctrl)
++
++	d := helloworldDigest
++	mapping, err := chunk.NewMappingFromDigests([]digest.Digest{helloDigest, worldDigest}, 10, true)
++	require.NoError(t, err)
++	chunkMappingFetcher.EXPECT().FetchChunkMapping(ctx, d).Return(mapping, nil)
++	chunkBytesReader.EXPECT().Read(ctx, helloDigest).Return(nil, status.Error(codes.NotFound, "Chunk not found"))
++
++	got, err := cas.GetBytes(ctx, chunkBytesReader, chunkMappingFetcher, multiChunkParams, d, 1024)
++	testutil.RequireEqualStatus(t, status.Error(codes.NotFound, "Could not fetch chunk: Chunk not found"), err)
++	require.Nil(t, got)
++}
+diff --git pkg/cas/into_writer_test.go pkg/cas/into_writer_test.go
+new file mode 100644
+--- /dev/null
++++ pkg/cas/into_writer_test.go
+@@ -0,0 +1,145 @@
++package cas_test
++
++import (
++	"bytes"
++	"context"
++	"testing"
++
++	remoteexecution "github.com/bazelbuild/remote-apis/build/bazel/remote/execution/v2"
++	"github.com/buildbarn/bb-storage/internal/mock"
++	"github.com/buildbarn/bb-storage/pkg/blobstore/chunk"
++	"github.com/buildbarn/bb-storage/pkg/cas"
++	"github.com/buildbarn/bb-storage/pkg/digest"
++	"github.com/buildbarn/bb-storage/pkg/testutil"
++	"github.com/stretchr/testify/require"
++
++	"google.golang.org/grpc/codes"
++	"google.golang.org/grpc/status"
++
++	"go.uber.org/mock/gomock"
++)
++
++func TestIntoWriterSingleChunk(t *testing.T) {
++	ctrl, ctx := gomock.WithContext(context.Background(), t)
++	chunkBytesReader := mock.NewMockReader[[]byte](ctrl)
++	chunkMappingFetcher := mock.NewMockMappingFetcher(ctrl)
++
++	data := []byte("Hello")
++	d := digest.MustNewDigest("instance", remoteexecution.DigestFunction_MD5, "8b1a9953c4611296a827abf8c47804d7", 5)
++	params := &remoteexecution.RepMaxCdcParams{MinChunkSizeBytes: 64, HorizonSizeBytes: 128}
++	chunkBytesReader.EXPECT().Read(ctx, d).Return(data, nil)
++
++	var w bytes.Buffer
++	require.NoError(t, cas.IntoWriter(ctx, chunkBytesReader, chunkMappingFetcher, params, d, 0, &w))
++	require.Equal(t, data, w.Bytes())
++}
++
++func TestIntoWriterMultiChunkSuccess(t *testing.T) {
++	ctrl, ctx := gomock.WithContext(context.Background(), t)
++	chunkBytesReader := mock.NewMockReader[[]byte](ctrl)
++	chunkMappingFetcher := mock.NewMockMappingFetcher(ctrl)
++
++	d := helloworldDigest
++	mapping, err := chunk.NewMappingFromDigests([]digest.Digest{helloDigest, worldDigest}, 10, true)
++	require.NoError(t, err)
++	chunkMappingFetcher.EXPECT().FetchChunkMapping(ctx, d).Return(mapping, nil)
++	gomock.InOrder(
++		chunkBytesReader.EXPECT().Read(ctx, helloDigest).Return([]byte("hello"), nil),
++		chunkBytesReader.EXPECT().Read(ctx, worldDigest).Return([]byte("world"), nil),
++	)
++
++	var w bytes.Buffer
++	require.NoError(t, cas.IntoWriter(ctx, chunkBytesReader, chunkMappingFetcher, multiChunkParams, d, 0, &w))
++	require.Equal(t, []byte("helloworld"), w.Bytes())
++}
++
++func TestIntoWriterMultiChunkValidatesDigest(t *testing.T) {
++	ctrl, ctx := gomock.WithContext(context.Background(), t)
++	chunkBytesReader := mock.NewMockReader[[]byte](ctrl)
++	chunkMappingFetcher := mock.NewMockMappingFetcher(ctrl)
++
++	// The full blob is streamed (offset == 0), so the reassembled bytes
++	// are verified against the requested digest. The chunks concatenate
++	// to "helloworld", while d is the digest of "helloWORLD", modelling a
++	// poisoned CMS key.
++	d := poisonedDigest
++	mapping, err := chunk.NewMappingFromDigests([]digest.Digest{helloDigest, worldDigest}, 10, true)
++	require.NoError(t, err)
++	chunkMappingFetcher.EXPECT().FetchChunkMapping(ctx, d).Return(mapping, nil)
++	gomock.InOrder(
++		chunkBytesReader.EXPECT().Read(ctx, helloDigest).Return([]byte("hello"), nil),
++		chunkBytesReader.EXPECT().Read(ctx, worldDigest).Return([]byte("world"), nil),
++	)
++
++	var w bytes.Buffer
++	err = cas.IntoWriter(ctx, chunkBytesReader, chunkMappingFetcher, multiChunkParams, d, 0, &w)
++	testutil.RequireEqualStatus(t, status.Errorf(codes.Internal, "Blob digest mismatch, advertised %s, actual %s", d, helloworldDigest), err)
++	// IntoWriter streams chunks to the writer as they are fetched, only
++	// detecting the mismatch once the full blob has been reassembled
++	// (mirroring the streaming reader). The error contract is that the
++	// caller must discard any output upon error; cas_file_fetcher does
++	// so by removing the partially written file.
++}
++
++func TestIntoWriterMultiChunkShortChunk(t *testing.T) {
++	ctrl, ctx := gomock.WithContext(context.Background(), t)
++	chunkBytesReader := mock.NewMockReader[[]byte](ctrl)
++	chunkMappingFetcher := mock.NewMockMappingFetcher(ctrl)
++
++	d := helloworldDigest
++	mapping, err := chunk.NewMappingFromDigests([]digest.Digest{helloDigest, worldDigest}, 10, true)
++	require.NoError(t, err)
++	chunkMappingFetcher.EXPECT().FetchChunkMapping(ctx, d).Return(mapping, nil)
++	chunkBytesReader.EXPECT().Read(ctx, helloDigest).Return([]byte("hell"), nil)
++
++	var w bytes.Buffer
++	err = cas.IntoWriter(ctx, chunkBytesReader, chunkMappingFetcher, multiChunkParams, d, 0, &w)
++	testutil.RequireEqualStatus(t, status.Errorf(codes.Internal, "Chunk at index %d of %s has size %d bytes, while %d bytes were expected", 0, d, len("hell"), helloDigest.GetSizeBytes()), err)
++}
++
++func TestIntoWriterMultiChunkLongChunk(t *testing.T) {
++	ctrl, ctx := gomock.WithContext(context.Background(), t)
++	chunkBytesReader := mock.NewMockReader[[]byte](ctrl)
++	chunkMappingFetcher := mock.NewMockMappingFetcher(ctrl)
++
++	d := helloworldDigest
++	mapping, err := chunk.NewMappingFromDigests([]digest.Digest{helloDigest, worldDigest}, 10, true)
++	require.NoError(t, err)
++	chunkMappingFetcher.EXPECT().FetchChunkMapping(ctx, d).Return(mapping, nil)
++	chunkBytesReader.EXPECT().Read(ctx, helloDigest).Return([]byte("hello!"), nil)
++
++	var w bytes.Buffer
++	err = cas.IntoWriter(ctx, chunkBytesReader, chunkMappingFetcher, multiChunkParams, d, 0, &w)
++	testutil.RequireEqualStatus(t, status.Errorf(codes.Internal, "Chunk at index %d of %s has size %d bytes, while %d bytes were expected", 0, d, len("hello!"), helloDigest.GetSizeBytes()), err)
++}
++
++func TestIntoWriterMultiChunkPartialOffset(t *testing.T) {
++	ctrl, ctx := gomock.WithContext(context.Background(), t)
++	chunkBytesReader := mock.NewMockReader[[]byte](ctrl)
++	chunkMappingFetcher := mock.NewMockMappingFetcher(ctrl)
++
++	d := helloworldDigest
++	mapping, err := chunk.NewMappingFromDigests([]digest.Digest{helloDigest, worldDigest}, 10, true)
++	require.NoError(t, err)
++	chunkMappingFetcher.EXPECT().FetchChunkMapping(ctx, d).Return(mapping, nil)
++	// Reading from offset 7 only fetches the tail of the second chunk,
++	// so the first chunk is never consulted.
++	chunkBytesReader.EXPECT().Read(ctx, worldDigest).Return([]byte("world"), nil)
++
++	var w bytes.Buffer
++	// A partial write cannot be verified against d directly, but the
++	// size checks prevent silent corruption from short or long chunks.
++	require.NoError(t, cas.IntoWriter(ctx, chunkBytesReader, chunkMappingFetcher, multiChunkParams, d, 7, &w))
++	require.Equal(t, []byte("rld"), w.Bytes())
++}
++
++func TestIntoWriterInvalidOffset(t *testing.T) {
++	ctrl, ctx := gomock.WithContext(context.Background(), t)
++	chunkBytesReader := mock.NewMockReader[[]byte](ctrl)
++	chunkMappingFetcher := mock.NewMockMappingFetcher(ctrl)
++
++	d := helloworldDigest
++	var w bytes.Buffer
++	err := cas.IntoWriter(ctx, chunkBytesReader, chunkMappingFetcher, multiChunkParams, d, 11, &w)
++	testutil.RequireEqualStatus(t, status.Errorf(codes.InvalidArgument, "Invalid offset %d for digest %s", int64(11), d), err)
++}
+diff --git pkg/cas/read_blob_at_test.go pkg/cas/read_blob_at_test.go
+new file mode 100644
+--- /dev/null
++++ pkg/cas/read_blob_at_test.go
+@@ -0,0 +1,210 @@
++package cas_test
++
++import (
++	"context"
++	"io"
++	"testing"
++
++	remoteexecution "github.com/bazelbuild/remote-apis/build/bazel/remote/execution/v2"
++	"github.com/buildbarn/bb-storage/internal/mock"
++	"github.com/buildbarn/bb-storage/pkg/blobstore/chunk"
++	"github.com/buildbarn/bb-storage/pkg/cas"
++	"github.com/buildbarn/bb-storage/pkg/digest"
++	"github.com/buildbarn/bb-storage/pkg/testutil"
++	"github.com/stretchr/testify/require"
++
++	"google.golang.org/grpc/codes"
++	"google.golang.org/grpc/status"
++
++	"go.uber.org/mock/gomock"
++)
++
++func TestReadBlobAtSingleChunk(t *testing.T) {
++	ctrl, ctx := gomock.WithContext(context.Background(), t)
++	chunkBytesReader := mock.NewMockReader[[]byte](ctrl)
++	chunkMappingFetcher := mock.NewMockMappingFetcher(ctrl)
++
++	data := []byte("Hello")
++	d := digest.MustNewDigest("instance", remoteexecution.DigestFunction_MD5, "8b1a9953c4611296a827abf8c47804d7", 5)
++	params := &remoteexecution.RepMaxCdcParams{MinChunkSizeBytes: 64, HorizonSizeBytes: 128}
++	chunkBytesReader.EXPECT().Read(ctx, d).Return(data, nil)
++
++	buf := make([]byte, 5)
++	n, err := cas.ReadBlobAt(ctx, chunkBytesReader, chunkMappingFetcher, params, d, buf, 0)
++	require.NoError(t, err)
++	require.Equal(t, 5, n)
++	require.Equal(t, data, buf)
++}
++
++func TestReadBlobAtSingleChunkPartialAtEnd(t *testing.T) {
++	ctrl, ctx := gomock.WithContext(context.Background(), t)
++	chunkBytesReader := mock.NewMockReader[[]byte](ctrl)
++	chunkMappingFetcher := mock.NewMockMappingFetcher(ctrl)
++
++	data := []byte("Hello")
++	d := digest.MustNewDigest("instance", remoteexecution.DigestFunction_MD5, "8b1a9953c4611296a827abf8c47804d7", 5)
++	params := &remoteexecution.RepMaxCdcParams{MinChunkSizeBytes: 64, HorizonSizeBytes: 128}
++	chunkBytesReader.EXPECT().Read(ctx, d).Return(data, nil)
++
++	// A read that starts inside the blob but whose buffer exceeds the
++	// blob's tail yields a short read and io.EOF, never corruption.
++	buf := make([]byte, 10)
++	n, err := cas.ReadBlobAt(ctx, chunkBytesReader, chunkMappingFetcher, params, d, buf, 2)
++	require.Equal(t, io.EOF, err)
++	require.Equal(t, 3, n)
++	require.Equal(t, []byte("llo"), buf[:n])
++}
++
++func TestReadBlobAtMultiChunkFullRead(t *testing.T) {
++	ctrl, ctx := gomock.WithContext(context.Background(), t)
++	chunkBytesReader := mock.NewMockReader[[]byte](ctrl)
++	chunkMappingFetcher := mock.NewMockMappingFetcher(ctrl)
++
++	d := helloworldDigest
++	mapping, err := chunk.NewMappingFromDigests([]digest.Digest{helloDigest, worldDigest}, 10, true)
++	require.NoError(t, err)
++	chunkMappingFetcher.EXPECT().FetchChunkMapping(ctx, d).Return(mapping, nil)
++	gomock.InOrder(
++		chunkBytesReader.EXPECT().Read(ctx, helloDigest).Return([]byte("hello"), nil),
++		chunkBytesReader.EXPECT().Read(ctx, worldDigest).Return([]byte("world"), nil),
++	)
++
++	buf := make([]byte, 10)
++	n, err := cas.ReadBlobAt(ctx, chunkBytesReader, chunkMappingFetcher, multiChunkParams, d, buf, 0)
++	require.NoError(t, err)
++	require.Equal(t, 10, n)
++	require.Equal(t, []byte("helloworld"), buf)
++}
++
++func TestReadBlobAtMultiChunkPaged(t *testing.T) {
++	ctrl, ctx := gomock.WithContext(context.Background(), t)
++	chunkBytesReader := mock.NewMockReader[[]byte](ctrl)
++	chunkMappingFetcher := mock.NewMockMappingFetcher(ctrl)
++
++	d := helloworldDigest
++	mapping, err := chunk.NewMappingFromDigests([]digest.Digest{helloDigest, worldDigest}, 10, true)
++	require.NoError(t, err)
++	// Each paged VirtualRead call fetches its own mapping on a cache
++	// miss; the mock permits repeated fetches.
++	chunkMappingFetcher.EXPECT().FetchChunkMapping(gomock.Any(), d).Return(mapping, nil).AnyTimes()
++	chunkBytesReader.EXPECT().Read(gomock.Any(), helloDigest).Return([]byte("hello"), nil).AnyTimes()
++	chunkBytesReader.EXPECT().Read(gomock.Any(), worldDigest).Return([]byte("world"), nil).AnyTimes()
++
++	// Page 1: bytes [0, 5).
++	buf := make([]byte, 5)
++	n, err := cas.ReadBlobAt(ctx, chunkBytesReader, chunkMappingFetcher, multiChunkParams, d, buf, 0)
++	require.NoError(t, err)
++	require.Equal(t, 5, n)
++	require.Equal(t, []byte("hello"), buf)
++
++	// Page 2: bytes [5, 10).
++	n, err = cas.ReadBlobAt(ctx, chunkBytesReader, chunkMappingFetcher, multiChunkParams, d, buf, 5)
++	require.NoError(t, err)
++	require.Equal(t, 5, n)
++	require.Equal(t, []byte("world"), buf)
++
++	// Reading past the end of the blob returns io.EOF.
++	n, err = cas.ReadBlobAt(ctx, chunkBytesReader, chunkMappingFetcher, multiChunkParams, d, buf, 10)
++	require.Equal(t, 0, n)
++	require.Equal(t, io.EOF, err)
++}
++
++func TestReadBlobAtMultiChunkPartialFromMiddle(t *testing.T) {
++	ctrl, ctx := gomock.WithContext(context.Background(), t)
++	chunkBytesReader := mock.NewMockReader[[]byte](ctrl)
++	chunkMappingFetcher := mock.NewMockMappingFetcher(ctrl)
++
++	d := helloworldDigest
++	mapping, err := chunk.NewMappingFromDigests([]digest.Digest{helloDigest, worldDigest}, 10, true)
++	require.NoError(t, err)
++	chunkMappingFetcher.EXPECT().FetchChunkMapping(ctx, d).Return(mapping, nil)
++	// Starting at offset 7 lands inside the second chunk, so the first
++	// chunk is never consulted.
++	chunkBytesReader.EXPECT().Read(ctx, worldDigest).Return([]byte("world"), nil)
++
++	buf := make([]byte, 4)
++	n, err := cas.ReadBlobAt(ctx, chunkBytesReader, chunkMappingFetcher, multiChunkParams, d, buf, 7)
++	require.Equal(t, io.EOF, err)
++	require.Equal(t, 3, n)
++	require.Equal(t, []byte("rld"), buf[:n])
++}
++
++func TestReadBlobAtMultiChunkShortChunk(t *testing.T) {
++	ctrl, ctx := gomock.WithContext(context.Background(), t)
++	chunkBytesReader := mock.NewMockReader[[]byte](ctrl)
++	chunkMappingFetcher := mock.NewMockMappingFetcher(ctrl)
++
++	d := helloworldDigest
++	mapping, err := chunk.NewMappingFromDigests([]digest.Digest{helloDigest, worldDigest}, 10, true)
++	require.NoError(t, err)
++	chunkMappingFetcher.EXPECT().FetchChunkMapping(ctx, d).Return(mapping, nil)
++	// Without the fix, a short chunk read would silently leave trailing
++	// zero bytes in the buffer and the read could claim EOF too early.
++	chunkBytesReader.EXPECT().Read(ctx, helloDigest).Return([]byte("hell"), nil)
++
++	buf := make([]byte, 10)
++	n, err := cas.ReadBlobAt(ctx, chunkBytesReader, chunkMappingFetcher, multiChunkParams, d, buf, 0)
++	testutil.RequireEqualStatus(t, status.Errorf(codes.Internal, "Chunk at index %d of %s has size %d bytes, while %d bytes were expected", 0, d, len("hell"), helloDigest.GetSizeBytes()), err)
++	require.Equal(t, 0, n)
++}
++
++func TestReadBlobAtMultiChunkLongChunk(t *testing.T) {
++	ctrl, ctx := gomock.WithContext(context.Background(), t)
++	chunkBytesReader := mock.NewMockReader[[]byte](ctrl)
++	chunkMappingFetcher := mock.NewMockMappingFetcher(ctrl)
++
++	d := helloworldDigest
++	mapping, err := chunk.NewMappingFromDigests([]digest.Digest{helloDigest, worldDigest}, 10, true)
++	require.NoError(t, err)
++	chunkMappingFetcher.EXPECT().FetchChunkMapping(ctx, d).Return(mapping, nil)
++	chunkBytesReader.EXPECT().Read(ctx, helloDigest).Return([]byte("hello!"), nil)
++
++	buf := make([]byte, 10)
++	n, err := cas.ReadBlobAt(ctx, chunkBytesReader, chunkMappingFetcher, multiChunkParams, d, buf, 0)
++	testutil.RequireEqualStatus(t, status.Errorf(codes.Internal, "Chunk at index %d of %s has size %d bytes, while %d bytes were expected", 0, d, len("hello!"), helloDigest.GetSizeBytes()), err)
++	require.Equal(t, 0, n)
++}
++
++func TestReadBlobAtEmptyBuffer(t *testing.T) {
++	ctrl, ctx := gomock.WithContext(context.Background(), t)
++	chunkBytesReader := mock.NewMockReader[[]byte](ctrl)
++	chunkMappingFetcher := mock.NewMockMappingFetcher(ctrl)
++
++	d := helloworldDigest
++	n, err := cas.ReadBlobAt(ctx, chunkBytesReader, chunkMappingFetcher, multiChunkParams, d, make([]byte, 0), 0)
++	require.Equal(t, 0, n)
++	require.NoError(t, err)
++}
++
++func TestReadBlobAtEOFAtSizeBoundary(t *testing.T) {
++	ctrl, ctx := gomock.WithContext(context.Background(), t)
++	chunkBytesReader := mock.NewMockReader[[]byte](ctrl)
++	chunkMappingFetcher := mock.NewMockMappingFetcher(ctrl)
++
++	d := helloworldDigest
++	n, err := cas.ReadBlobAt(ctx, chunkBytesReader, chunkMappingFetcher, multiChunkParams, d, make([]byte, 4), d.GetSizeBytes())
++	require.Equal(t, 0, n)
++	require.Equal(t, io.EOF, err)
++}
++
++// TestReadBlobAtPreservesUnverifiedBytesAcrossPages is a regression
++// guard ensuring paged reads of a multi-chunk blob surface an error,
++// rather than silently corrupted bytes, when any single chunk returns a
++// size inconsistent with the chunk mapping. This exercises the VFS
++// random access read path used by blob_access_cas_file_factory.
++func TestReadBlobAtMultiChunkShortChunkSecondPage(t *testing.T) {
++	ctrl, ctx := gomock.WithContext(context.Background(), t)
++	chunkBytesReader := mock.NewMockReader[[]byte](ctrl)
++	chunkMappingFetcher := mock.NewMockMappingFetcher(ctrl)
++
++	d := helloworldDigest
++	mapping, err := chunk.NewMappingFromDigests([]digest.Digest{helloDigest, worldDigest}, 10, true)
++	require.NoError(t, err)
++	chunkMappingFetcher.EXPECT().FetchChunkMapping(ctx, d).Return(mapping, nil)
++	chunkBytesReader.EXPECT().Read(ctx, worldDigest).Return([]byte("wor"), nil)
++
++	buf := make([]byte, 5)
++	n, err := cas.ReadBlobAt(ctx, chunkBytesReader, chunkMappingFetcher, multiChunkParams, d, buf, 5)
++	testutil.RequireEqualStatus(t, status.Errorf(codes.Internal, "Chunk at index %d of %s has size %d bytes, while %d bytes were expected", 1, d, len("wor"), worldDigest.GetSizeBytes()), err)
++	require.Equal(t, 0, n)
++}
+diff --git pkg/cas/message_reader_test.go pkg/cas/message_reader_test.go
+new file mode 100644
+--- /dev/null
++++ pkg/cas/message_reader_test.go
+@@ -0,0 +1,56 @@
++package cas_test
++
++import (
++	"context"
++	"testing"
++
++	remoteexecution "github.com/bazelbuild/remote-apis/build/bazel/remote/execution/v2"
++	"github.com/buildbarn/bb-storage/internal/mock"
++	"github.com/buildbarn/bb-storage/pkg/blobstore/chunk"
++	"github.com/buildbarn/bb-storage/pkg/cas"
++	"github.com/buildbarn/bb-storage/pkg/digest"
++	"github.com/buildbarn/bb-storage/pkg/testutil"
++	"github.com/stretchr/testify/require"
++
++	"google.golang.org/grpc/codes"
++	"google.golang.org/grpc/status"
++
++	"go.uber.org/mock/gomock"
++)
++
++func newMessageReaderReadInfo(ctrl *gomock.Controller) (cas.ReadInfo, *mock.MockReader[[]byte], *mock.MockMappingFetcher, *mock.MockCDCParametersFetcher) {
++	chunkBytesReader := mock.NewMockReader[[]byte](ctrl)
++	chunkMappingFetcher := mock.NewMockMappingFetcher(ctrl)
++	cdcParametersFetcher := mock.NewMockCDCParametersFetcher(ctrl)
++	return cas.ReadInfo{
++		ChunkBytesReader:     chunkBytesReader,
++		ChunkMappingFetcher:  chunkMappingFetcher,
++		CDCParametersFetcher: cdcParametersFetcher,
++	}, chunkBytesReader, chunkMappingFetcher, cdcParametersFetcher
++}
++
++// TestMessageReaderReadMultiChunkValidatesDigest demonstrates that the
++// worker's Command/Directory read path (cas.NewMessageReader) rejects a
++// poisoned multi-chunk mapping instead of returning silently corrupted
++// bytes. The chunk mapping reassembles to "helloworld", whose digest
++// differs from the requested digest of "helloWORLD". GetBytes detects
++// the mismatch before MessageReader attempts to unmarshal, so the
++// corrupted Command is never surfaced to the builder.
++func TestMessageReaderReadMultiChunkValidatesDigest(t *testing.T) {
++	ctrl, ctx := gomock.WithContext(context.Background(), t)
++	readInfo, chunkBytesReader, chunkMappingFetcher, cdcParametersFetcher := newMessageReaderReadInfo(ctrl)
++
++	d := poisonedDigest
++	cdcParametersFetcher.EXPECT().FetchCDCParameters(ctx, d.GetInstanceName()).Return(multiChunkParams, nil)
++	mapping, err := chunk.NewMappingFromDigests([]digest.Digest{helloDigest, worldDigest}, 10, true)
++	require.NoError(t, err)
++	chunkMappingFetcher.EXPECT().FetchChunkMapping(ctx, d).Return(mapping, nil)
++	gomock.InOrder(
++		chunkBytesReader.EXPECT().Read(ctx, helloDigest).Return([]byte("hello"), nil),
++		chunkBytesReader.EXPECT().Read(ctx, worldDigest).Return([]byte("world"), nil),
++	)
++
++	msg, err := cas.NewMessageReader[remoteexecution.Command](readInfo, 1024).Read(ctx, d)
++	testutil.RequireEqualStatus(t, status.Errorf(codes.Internal, "Blob digest mismatch, advertised %s, actual %s", d, helloworldDigest), err)
++	require.Nil(t, msg)
++}
