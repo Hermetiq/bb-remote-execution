@@ -1056,14 +1056,16 @@ func (fs *FileSystem) Cleanup(ref *ffi.FileSystemRef, handle uintptr, name strin
 		openNode.node.GetNode().VirtualSetAttributes(ctx, &attributes, attributesMask, &outAttributes)
 	}
 
-	// Check if we should delete the file.
+	// Check if we should delete the file. Use the per-handle record's
+	// parent and name, which are kept up to date by Rename, rather than the
+	// name supplied by WinFSP. WinFSP rewrites its kernel-side file name on
+	// rename, so the handle record and WinFSP's name agree; but combining
+	// the post-rename name from WinFSP with a stale open-time parent would
+	// try to remove the wrong entry.
 	if cleanupFlags&ffi.FspCleanupDelete != 0 && openNode.parent != nil {
 		directory, _ := openNode.node.GetPair()
 		isDirectory := directory != nil
-		_, fileName, err := parsePath(name)
-		if err == nil && fileName != nil {
-			openNode.parent.VirtualRemove(ctx, *fileName, isDirectory, !isDirectory)
-		}
+		openNode.parent.VirtualRemove(ctx, openNode.name, isDirectory, !isDirectory)
 	}
 }
 
@@ -1216,10 +1218,15 @@ func (fs *FileSystem) Rename(ref *ffi.FileSystemRef, handle uintptr, source, tar
 		}
 	}
 
-	// Perform the rename operation
+	// Perform the rename operation. Update the per-handle record afterwards
+	// so that subsequent operations (Cleanup with delete-on-close,
+	// SetReparsePoint, further renames) operate on the file's new location
+	// rather than the stale open-time parent and name.
 	if _, _, status := openNode.parent.VirtualRename(ctx, *sourceLeafName, targetParent, *targetLeafName); status != virtual.StatusOK {
 		return toNTStatus(status)
 	}
+	openNode.parent = targetParent
+	openNode.name = *targetLeafName
 	return nil
 }
 
