@@ -7611,4 +7611,425 @@ func TestNFS40ProgramCompound_OP_VERIFY(t *testing.T) {
 	})
 }
 
+func TestNFS40ProgramCompound_OP_LOCK(t *testing.T) {
+	ctrl, ctx := gomock.WithContext(context.Background(), t)
+
+	rootDirectory := mock.NewMockVirtualDirectory(ctrl)
+	rootDirectory.EXPECT().VirtualGetAttributes(gomock.Any(), virtual.AttributesMaskFileHandle, gomock.Any()).
+		Do(func(ctx context.Context, requested virtual.AttributesMask, attributes *virtual.Attributes) {
+			attributes.SetFileHandle([]byte{0x17, 0x7e, 0x65, 0xc0, 0x10, 0xaf, 0x8c, 0x24})
+		})
+	handleResolver := mock.NewMockHandleResolver(ctrl)
+	randomNumberGenerator := mock.NewMockSingleThreadedGenerator(ctrl)
+	rebootVerifier := nfsv4_xdr.Verifier4{0x4d, 0x0d, 0xc1, 0xca, 0xd9, 0xeb, 0x73, 0xc9}
+	stateIDOtherPrefix := [...]byte{0x2c, 0xa4, 0xce, 0xdc}
+	clock := mock.NewMockClock(ctrl)
+	program := nfsv4.NewNFS40Program(rootDirectory, nfsv4.NewOpenedFilesPool(handleResolver.Call), randomNumberGenerator, rebootVerifier, stateIDOtherPrefix, clock, 2*time.Minute, time.Minute, path.UNIXFormat, []nfsv4_xdr.Secinfo4{&nfsv4_xdr.Secinfo4_default{Flavor: rpcv2.AUTH_NONE}})
+
+	// Constants for state IDs and file handle used throughout the
+	// test. The file is opened twice under two distinct open-owners,
+	// both resolving to the same file handle and thus the same
+	// underlying OpenedFile (OpenedFilesPool is keyed by handle).
+	shortClientID := nfsv4_xdr.Clientid4(0xc14e56bbe220a24e)
+	fileHandle := nfsv4_xdr.NfsFh4{0x3d, 0x11, 0xc3, 0xe7, 0x71, 0x5c, 0xd5, 0x2a}
+	// Open-owner A is created by openUnconfirmedFileForTesting below,
+	// which hardcodes its owner bytes ([]byte{0xc4, 0x85, 0x50, 0x6b,
+	// 0xa5, 0xec, 0x8e, 0x2c}). Open-owner B uses openOwnerB below.
+	openOwnerB := []byte{0xd5, 0x96, 0x61, 0x7c, 0xb6, 0xfd, 0x9f, 0x3d}
+	lockOwner := []byte{0x33, 0xee, 0xa6, 0xdb, 0xdd, 0xb8, 0x8c, 0xeb}
+	openStateIDOtherA := [...]byte{
+		0x2c, 0xa4, 0xce, 0xdc,
+		0xfd, 0x2b, 0x5f, 0x18,
+		0xe7, 0x2d, 0xf9, 0x61,
+	}
+	openStateIDOtherB := [...]byte{
+		0x2c, 0xa4, 0xce, 0xdc,
+		0xaa, 0xbb, 0xcc, 0xdd,
+		0xee, 0xff, 0x00, 0x11,
+	}
+	lockStateIDOtherL := [...]byte{
+		0x2c, 0xa4, 0xce, 0xdc,
+		0x38, 0x51, 0x33, 0xcc,
+		0x1c, 0x67, 0x79, 0xb5,
+	}
+
+	// Register and confirm a client.
+	clock.EXPECT().Now().Return(time.Unix(1001, 0))
+	clock.EXPECT().Now().Return(time.Unix(1002, 0))
+	setClientIDForTesting(ctx, t, randomNumberGenerator, program, shortClientID)
+
+	// Open the file through open-owner A and confirm it.
+	leaf := mock.NewMockVirtualLeaf(ctrl)
+	clock.EXPECT().Now().Return(time.Unix(1003, 0))
+	clock.EXPECT().Now().Return(time.Unix(1004, 0))
+	openUnconfirmedFileForTesting(
+		ctx,
+		t,
+		randomNumberGenerator,
+		program,
+		rootDirectory,
+		leaf,
+		fileHandle,
+		shortClientID,
+		/* seqID = */ 427,
+		/* stateIDOther = */ openStateIDOtherA,
+	)
+	clock.EXPECT().Now().Return(time.Unix(1005, 0))
+	openConfirmForTesting(
+		ctx,
+		t,
+		randomNumberGenerator,
+		program,
+		fileHandle,
+		/* seqID = */ 428,
+		/* stateIDOther = */ openStateIDOtherA,
+	)
+
+	// Open the same file through open-owner B and confirm it. As
+	// OpenedFilesPool.Open() is keyed by handle, this resolves to the
+	// same OpenedFile as open-owner A.
+	clock.EXPECT().Now().Return(time.Unix(1006, 0))
+	rootDirectory.EXPECT().VirtualOpenChild(
+		ctx,
+		path.MustNewComponent("Hello"),
+		virtual.ShareMaskRead,
+		nil,
+		&virtual.OpenExistingOptions{},
+		virtual.AttributesMaskFileHandle,
+		gomock.Any(),
+	).DoAndReturn(func(ctx context.Context, name path.Component, shareAccess virtual.ShareMask, createAttributes *virtual.Attributes, existingOptions *virtual.OpenExistingOptions, requested virtual.AttributesMask, openedFileAttributes *virtual.Attributes) (virtual.Leaf, virtual.AttributesMask, virtual.ChangeInfo, virtual.Status) {
+		openedFileAttributes.SetFileHandle(fileHandle)
+		return leaf, 0, virtual.ChangeInfo{
+			Before: 0x29291f1b07caf9ea,
+			After:  0x360e671892329978,
+		}, virtual.StatusOK
+	})
+	randomNumberGeneratorExpectRead(randomNumberGenerator, openStateIDOtherB[4:])
+	clock.EXPECT().Now().Return(time.Unix(1007, 0))
+
+	res, err := program.NfsV4Nfsproc4Compound(ctx, &nfsv4_xdr.Compound4args{
+		Tag: "open",
+		Argarray: []nfsv4_xdr.NfsArgop4{
+			&nfsv4_xdr.NfsArgop4_OP_PUTROOTFH{},
+			&nfsv4_xdr.NfsArgop4_OP_OPEN{
+				Opopen: nfsv4_xdr.Open4args{
+					Seqid:       501,
+					ShareAccess: nfsv4_xdr.OPEN4_SHARE_ACCESS_READ,
+					ShareDeny:   nfsv4_xdr.OPEN4_SHARE_DENY_NONE,
+					Owner: nfsv4_xdr.OpenOwner4{
+						Clientid: shortClientID,
+						Owner:    openOwnerB,
+					},
+					Openhow: &nfsv4_xdr.Openflag4_default{},
+					Claim: &nfsv4_xdr.OpenClaim4_CLAIM_NULL{
+						File: "Hello",
+					},
+				},
+			},
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, &nfsv4_xdr.Compound4res{
+		Tag: "open",
+		Resarray: []nfsv4_xdr.NfsResop4{
+			&nfsv4_xdr.NfsResop4_OP_PUTROOTFH{
+				Opputrootfh: nfsv4_xdr.Putrootfh4res{
+					Status: nfsv4_xdr.NFS4_OK,
+				},
+			},
+			&nfsv4_xdr.NfsResop4_OP_OPEN{
+				Opopen: &nfsv4_xdr.Open4res_NFS4_OK{
+					Resok4: nfsv4_xdr.Open4resok{
+						Stateid: nfsv4_xdr.Stateid4{
+							Seqid: 1,
+							Other: openStateIDOtherB,
+						},
+						Cinfo: nfsv4_xdr.ChangeInfo4{
+							Atomic: true,
+							Before: 0x29291f1b07caf9ea,
+							After:  0x360e671892329978,
+						},
+						Rflags:     nfsv4_xdr.OPEN4_RESULT_CONFIRM | nfsv4_xdr.OPEN4_RESULT_LOCKTYPE_POSIX,
+						Attrset:    nfsv4_xdr.Bitmap4{},
+						Delegation: &nfsv4_xdr.OpenDelegation4_OPEN_DELEGATE_NONE{},
+					},
+				},
+			},
+		},
+		Status: nfsv4_xdr.NFS4_OK,
+	}, res)
+
+	clock.EXPECT().Now().Return(time.Unix(1008, 0))
+	res, err = program.NfsV4Nfsproc4Compound(ctx, &nfsv4_xdr.Compound4args{
+		Tag: "open_confirm",
+		Argarray: []nfsv4_xdr.NfsArgop4{
+			&nfsv4_xdr.NfsArgop4_OP_PUTFH{
+				Opputfh: nfsv4_xdr.Putfh4args{
+					Object: fileHandle,
+				},
+			},
+			&nfsv4_xdr.NfsArgop4_OP_OPEN_CONFIRM{
+				OpopenConfirm: nfsv4_xdr.OpenConfirm4args{
+					OpenStateid: nfsv4_xdr.Stateid4{
+						Seqid: 1,
+						Other: openStateIDOtherB,
+					},
+					Seqid: 502,
+				},
+			},
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, &nfsv4_xdr.Compound4res{
+		Tag: "open_confirm",
+		Resarray: []nfsv4_xdr.NfsResop4{
+			&nfsv4_xdr.NfsResop4_OP_PUTFH{
+				Opputfh: nfsv4_xdr.Putfh4res{
+					Status: nfsv4_xdr.NFS4_OK,
+				},
+			},
+			&nfsv4_xdr.NfsResop4_OP_OPEN_CONFIRM{
+				OpopenConfirm: &nfsv4_xdr.OpenConfirm4res_NFS4_OK{
+					Resok4: nfsv4_xdr.OpenConfirm4resok{
+						OpenStateid: nfsv4_xdr.Stateid4{
+							Seqid: 2,
+							Other: openStateIDOtherB,
+						},
+					},
+				},
+			},
+		},
+		Status: nfsv4_xdr.NFS4_OK,
+	}, res)
+
+	// Acquire an initial lock through open-owner A, establishing a
+	// lock-owner identified by 'lockOwner' that is attached to the
+	// shared OpenedFile.
+	clock.EXPECT().Now().Return(time.Unix(1009, 0))
+	randomNumberGeneratorExpectRead(randomNumberGenerator, lockStateIDOtherL[4:])
+
+	res, err = program.NfsV4Nfsproc4Compound(ctx, &nfsv4_xdr.Compound4args{
+		Tag: "lock",
+		Argarray: []nfsv4_xdr.NfsArgop4{
+			&nfsv4_xdr.NfsArgop4_OP_PUTFH{
+				Opputfh: nfsv4_xdr.Putfh4args{
+					Object: fileHandle,
+				},
+			},
+			&nfsv4_xdr.NfsArgop4_OP_LOCK{
+				Oplock: nfsv4_xdr.Lock4args{
+					Locktype: nfsv4_xdr.WRITE_LT,
+					Reclaim:  false,
+					Offset:   100,
+					Length:   100,
+					Locker: &nfsv4_xdr.Locker4_TRUE{
+						OpenOwner: nfsv4_xdr.OpenToLockOwner4{
+							OpenSeqid: 429,
+							OpenStateid: nfsv4_xdr.Stateid4{
+								Seqid: 2,
+								Other: openStateIDOtherA,
+							},
+							LockSeqid: 923,
+							LockOwner: nfsv4_xdr.LockOwner4{
+								Clientid: shortClientID,
+								Owner:    lockOwner,
+							},
+						},
+					},
+				},
+			},
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, &nfsv4_xdr.Compound4res{
+		Tag: "lock",
+		Resarray: []nfsv4_xdr.NfsResop4{
+			&nfsv4_xdr.NfsResop4_OP_PUTFH{
+				Opputfh: nfsv4_xdr.Putfh4res{
+					Status: nfsv4_xdr.NFS4_OK,
+				},
+			},
+			&nfsv4_xdr.NfsResop4_OP_LOCK{
+				Oplock: &nfsv4_xdr.Lock4res_NFS4_OK{
+					Resok4: nfsv4_xdr.Lock4resok{
+						LockStateid: nfsv4_xdr.Stateid4{
+							Seqid: 1,
+							Other: lockStateIDOtherL,
+						},
+					},
+				},
+			},
+		},
+		Status: nfsv4_xdr.NFS4_OK,
+	}, res)
+
+	t.Run("SameOpenOwnerDuplicateRejected", func(t *testing.T) {
+		// Reusing the same lock-owner against the same
+		// open-owner file through Locker4_TRUE is rejected;
+		// the client must use Locker4_FALSE (txLockSuccessive)
+		// instead. This confirms the pre-existing check is
+		// preserved.
+		clock.EXPECT().Now().Return(time.Unix(1010, 0))
+
+		res, err := program.NfsV4Nfsproc4Compound(ctx, &nfsv4_xdr.Compound4args{
+			Tag: "lock",
+			Argarray: []nfsv4_xdr.NfsArgop4{
+				&nfsv4_xdr.NfsArgop4_OP_PUTFH{
+					Opputfh: nfsv4_xdr.Putfh4args{
+						Object: fileHandle,
+					},
+				},
+				&nfsv4_xdr.NfsArgop4_OP_LOCK{
+					Oplock: nfsv4_xdr.Lock4args{
+						Locktype: nfsv4_xdr.WRITE_LT,
+						Reclaim:  false,
+						Offset:   200,
+						Length:   100,
+						Locker: &nfsv4_xdr.Locker4_TRUE{
+							OpenOwner: nfsv4_xdr.OpenToLockOwner4{
+								OpenSeqid: 430,
+								OpenStateid: nfsv4_xdr.Stateid4{
+									Seqid: 2,
+									Other: openStateIDOtherA,
+								},
+								LockSeqid: 924,
+								LockOwner: nfsv4_xdr.LockOwner4{
+									Clientid: shortClientID,
+									Owner:    lockOwner,
+								},
+							},
+						},
+					},
+				},
+			},
+		})
+		require.NoError(t, err)
+		require.Equal(t, &nfsv4_xdr.Compound4res{
+			Tag: "lock",
+			Resarray: []nfsv4_xdr.NfsResop4{
+				&nfsv4_xdr.NfsResop4_OP_PUTFH{
+					Opputfh: nfsv4_xdr.Putfh4res{
+						Status: nfsv4_xdr.NFS4_OK,
+					},
+				},
+				&nfsv4_xdr.NfsResop4_OP_LOCK{
+					Oplock: &nfsv4_xdr.Lock4res_default{
+						Status: nfsv4_xdr.NFS4ERR_BAD_SEQID,
+					},
+				},
+			},
+			Status: nfsv4_xdr.NFS4ERR_BAD_SEQID,
+		}, res)
+	})
+
+	t.Run("DuplicateLockOwnerAcrossOpenOwnersRejected", func(t *testing.T) {
+		// Reusing the same lock-owner against a different
+		// open-owner file that refers to the same underlying
+		// OpenedFile must be rejected. Before the fix this
+		// returned NFS4_OK with a fresh lock stateid, causing
+		// the per-lock-owner-file lockCount to diverge from the
+		// shared ByteRangeLockSet and ultimately a panic on a
+		// subsequent LOCKU through that stateid.
+		clock.EXPECT().Now().Return(time.Unix(1011, 0))
+
+		res, err := program.NfsV4Nfsproc4Compound(ctx, &nfsv4_xdr.Compound4args{
+			Tag: "lock",
+			Argarray: []nfsv4_xdr.NfsArgop4{
+				&nfsv4_xdr.NfsArgop4_OP_PUTFH{
+					Opputfh: nfsv4_xdr.Putfh4args{
+						Object: fileHandle,
+					},
+				},
+				&nfsv4_xdr.NfsArgop4_OP_LOCK{
+					Oplock: nfsv4_xdr.Lock4args{
+						Locktype: nfsv4_xdr.WRITE_LT,
+						Reclaim:  false,
+						Offset:   100,
+						Length:   100,
+						Locker: &nfsv4_xdr.Locker4_TRUE{
+							OpenOwner: nfsv4_xdr.OpenToLockOwner4{
+								OpenSeqid: 503,
+								OpenStateid: nfsv4_xdr.Stateid4{
+									Seqid: 2,
+									Other: openStateIDOtherB,
+								},
+								LockSeqid: 924,
+								LockOwner: nfsv4_xdr.LockOwner4{
+									Clientid: shortClientID,
+									Owner:    lockOwner,
+								},
+							},
+						},
+					},
+				},
+			},
+		})
+		require.NoError(t, err)
+		require.Equal(t, &nfsv4_xdr.Compound4res{
+			Tag: "lock",
+			Resarray: []nfsv4_xdr.NfsResop4{
+				&nfsv4_xdr.NfsResop4_OP_PUTFH{
+					Opputfh: nfsv4_xdr.Putfh4res{
+						Status: nfsv4_xdr.NFS4_OK,
+					},
+				},
+				&nfsv4_xdr.NfsResop4_OP_LOCK{
+					Oplock: &nfsv4_xdr.Lock4res_default{
+						Status: nfsv4_xdr.NFS4ERR_BAD_SEQID,
+					},
+				},
+			},
+			Status: nfsv4_xdr.NFS4ERR_BAD_SEQID,
+		}, res)
+	})
+
+	// The original lock-owner file (through open-owner A) must
+	// remain usable: its lockCount accounting is unaffected, and a
+	// LOCKU through its stateid succeeds without panicking.
+	clock.EXPECT().Now().Return(time.Unix(1012, 0))
+
+	res, err = program.NfsV4Nfsproc4Compound(ctx, &nfsv4_xdr.Compound4args{
+		Tag: "unlock",
+		Argarray: []nfsv4_xdr.NfsArgop4{
+			&nfsv4_xdr.NfsArgop4_OP_PUTFH{
+				Opputfh: nfsv4_xdr.Putfh4args{
+					Object: fileHandle,
+				},
+			},
+			&nfsv4_xdr.NfsArgop4_OP_LOCKU{
+				Oplocku: nfsv4_xdr.Locku4args{
+					Locktype: nfsv4_xdr.WRITE_LT,
+					Seqid:    924,
+					LockStateid: nfsv4_xdr.Stateid4{
+						Seqid: 1,
+						Other: lockStateIDOtherL,
+					},
+					Offset: 100,
+					Length: 100,
+				},
+			},
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, &nfsv4_xdr.Compound4res{
+		Tag: "unlock",
+		Resarray: []nfsv4_xdr.NfsResop4{
+			&nfsv4_xdr.NfsResop4_OP_PUTFH{
+				Opputfh: nfsv4_xdr.Putfh4res{
+					Status: nfsv4_xdr.NFS4_OK,
+				},
+			},
+			&nfsv4_xdr.NfsResop4_OP_LOCKU{
+				Oplocku: &nfsv4_xdr.Locku4res_NFS4_OK{
+					LockStateid: nfsv4_xdr.Stateid4{
+						Seqid: 2,
+						Other: lockStateIDOtherL,
+					},
+				},
+			},
+		},
+		Status: nfsv4_xdr.NFS4_OK,
+	}, res)
+}
+
 // TODO: WRITE
