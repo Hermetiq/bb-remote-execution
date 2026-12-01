@@ -255,7 +255,10 @@ type InMemoryBuildQueue struct {
 
 	// Map of each task that does not have DoNotCache set by digest.
 	// This map is used to deduplicate concurrent requests for the
-	// same action.
+	// same action. Deduplication at lookup additionally requires the
+	// current request to be cacheable and its routed Platform to match
+	// the existing task's, as ActionRouter.RouteAction() may mutate the
+	// Action per request.
 	inFlightDeduplicationMap map[digest.Digest]*task
 
 	// Time value that is updated during every mutation of build
@@ -485,10 +488,22 @@ func (bq *InMemoryBuildQueue) Execute(in *remoteexecution.ExecuteRequest, out re
 	bq.enter(bq.clock.Now())
 	defer bq.leave()
 
-	if t, ok := bq.inFlightDeduplicationMap[actionDigest]; ok {
+	if t, ok := bq.inFlightDeduplicationMap[actionDigest]; ok && !action.DoNotCache && proto.Equal(action.Platform, t.desiredState.Action.Platform) {
 		// A task for the same action digest already exists
 		// against which we may deduplicate. No need to create a
 		// task.
+		//
+		// As ActionRouter.RouteAction() may return an Action that
+		// is mutated per request (e.g. based on requestMetadata),
+		// deduplication is only permitted when the current
+		// request's routing matches the existing task's. Concretely,
+		// the current request must be cacheable (DoNotCache not
+		// set, mirroring the insertion condition below) and the
+		// routed Platform must match the one the existing task is
+		// executing under. Requests that route to a different
+		// platform, or that the router marks DoNotCache, must not be
+		// served a shared result; they fall through to create a
+		// fresh task.
 		initialSizeClassSelector.Abandoned()
 		scq := t.getCurrentSizeClassQueue()
 		i := scq.getOrCreateInvocation(bq, invocationKeys)
