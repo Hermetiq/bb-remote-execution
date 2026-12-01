@@ -275,7 +275,7 @@ func (dp *directoryPrefetcher) prefetchRecursively(pathTrace *path.Trace, direct
 				_, err = cas.ReadBlobAt(dp.context, dp.readInfo.ChunkBytesReader, dp.readInfo.ChunkMappingFetcher, params, fileDigest, b[:], 0)
 				dp.fileReadSemaphore.Release(1)
 				if err != nil && err != io.EOF && status.Code(err) != codes.Canceled {
-					return util.StatusWrapf(err, "Failed to prefetch file %#v", childPathTrace.GetUNIXString())
+					return util.StatusWrapf(re_cas.FailedPreconditionOnMissingBlob(fileDigest, err), "Failed to prefetch file %#v", childPathTrace.GetUNIXString())
 				}
 				return nil
 			})
