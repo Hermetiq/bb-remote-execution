@@ -1801,3 +1801,150 @@ func TestInMemoryPrepopulatedDirectoryVirtualRemove(t *testing.T) {
 		}, changeInfo)
 	})
 }
+
+func TestInMemoryPrepopulatedDirectoryCaseInsensitiveCollidingFileChildren(t *testing.T) {
+	ctrl := gomock.NewController(t)
+
+	fileAllocator := mock.NewMockFileAllocator(ctrl)
+	symlinkFactory := mock.NewMockSymlinkFactory(ctrl)
+	errorLogger := mock.NewMockErrorLogger(ctrl)
+	handleAllocator := mock.NewMockStatefulHandleAllocator(ctrl)
+	inMemoryPrepopulatedDirectoryExpectMkdir(ctrl, handleAllocator)
+	defaultAttributesSetter := mock.NewMockDefaultAttributesSetter(ctrl)
+	d := virtual.NewInMemoryPrepopulatedDirectory(fileAllocator, symlinkFactory, errorLogger, handleAllocator, sort.Sort, hiddenFilesPatternForTesting.MatchString, clock.SystemClock, virtual.CaseInsensitiveComponentNormalizer, defaultAttributesSetter.Call, virtual.NoNamedAttributesFactory)
+
+	// Two file children whose names only differ by case normalize to
+	// the same key under the case-insensitive normalizer. This used
+	// to trigger a panic in attach(); it must now surface as a clean
+	// syscall.EEXIST, leaving the directory unmodified.
+	leaf1 := mock.NewMockLinkableLeaf(ctrl)
+	leaf2 := mock.NewMockLinkableLeaf(ctrl)
+	require.Equal(t, syscall.EEXIST, d.CreateChildren(map[path.Component]virtual.InitialChild{
+		path.MustNewComponent("Foo"): virtual.InitialChild{}.FromLeaf(leaf1),
+		path.MustNewComponent("foo"): virtual.InitialChild{}.FromLeaf(leaf2),
+	}, false))
+
+	// The collision is detected prior to attaching anything, so the
+	// directory must remain empty.
+	entries, err := d.ReadDir()
+	require.NoError(t, err)
+	require.Empty(t, entries)
+}
+
+func TestInMemoryPrepopulatedDirectoryCaseInsensitiveCollidingChildrenOverwriteNoPartialState(t *testing.T) {
+	ctrl := gomock.NewController(t)
+
+	fileAllocator := mock.NewMockFileAllocator(ctrl)
+	symlinkFactory := mock.NewMockSymlinkFactory(ctrl)
+	errorLogger := mock.NewMockErrorLogger(ctrl)
+	handleAllocator := mock.NewMockStatefulHandleAllocator(ctrl)
+	inMemoryPrepopulatedDirectoryExpectMkdir(ctrl, handleAllocator)
+	defaultAttributesSetter := mock.NewMockDefaultAttributesSetter(ctrl)
+	d := virtual.NewInMemoryPrepopulatedDirectory(fileAllocator, symlinkFactory, errorLogger, handleAllocator, sort.Sort, hiddenFilesPatternForTesting.MatchString, clock.SystemClock, virtual.CaseInsensitiveComponentNormalizer, defaultAttributesSetter.Call, virtual.NoNamedAttributesFactory)
+
+	// Pre-populate the directory with a file named "Foo".
+	existingLeaf := mock.NewMockLinkableLeaf(ctrl)
+	require.NoError(t, d.CreateChildren(map[path.Component]virtual.InitialChild{
+		path.MustNewComponent("Foo"): virtual.InitialChild{}.FromLeaf(existingLeaf),
+	}, false))
+
+	// Attempting to merge two case-variant children while overwriting
+	// must fail with EEXIST. The pre-check runs before any existing
+	// entries are detached, so the original "Foo" entry survives and
+	// the directory is not left in a partially modified state.
+	newLeaf1 := mock.NewMockLinkableLeaf(ctrl)
+	newLeaf2 := mock.NewMockLinkableLeaf(ctrl)
+	require.Equal(t, syscall.EEXIST, d.CreateChildren(map[path.Component]virtual.InitialChild{
+		path.MustNewComponent("Foo"): virtual.InitialChild{}.FromLeaf(newLeaf1),
+		path.MustNewComponent("foo"): virtual.InitialChild{}.FromLeaf(newLeaf2),
+	}, true))
+
+	// The pre-existing entry must still be present and unchanged.
+	// Under the case-insensitive normalizer both lookups resolve to
+	// the same normalized key.
+	child, err := d.LookupChild(path.MustNewComponent("Foo"))
+	require.NoError(t, err)
+	require.Equal(t, virtual.PrepopulatedDirectoryChild{}.FromLeaf(existingLeaf), child)
+
+	child, err = d.LookupChild(path.MustNewComponent("foo"))
+	require.NoError(t, err)
+	require.Equal(t, virtual.PrepopulatedDirectoryChild{}.FromLeaf(existingLeaf), child)
+}
+
+func TestInMemoryPrepopulatedDirectoryCaseInsensitiveCollidingChildrenLazy(t *testing.T) {
+	ctrl := gomock.NewController(t)
+
+	fileAllocator := mock.NewMockFileAllocator(ctrl)
+	symlinkFactory := mock.NewMockSymlinkFactory(ctrl)
+	errorLogger := mock.NewMockErrorLogger(ctrl)
+	handleAllocator := mock.NewMockStatefulHandleAllocator(ctrl)
+	inMemoryPrepopulatedDirectoryExpectMkdir(ctrl, handleAllocator)
+	defaultAttributesSetter := mock.NewMockDefaultAttributesSetter(ctrl)
+	d := virtual.NewInMemoryPrepopulatedDirectory(fileAllocator, symlinkFactory, errorLogger, handleAllocator, sort.Sort, hiddenFilesPatternForTesting.MatchString, clock.SystemClock, virtual.CaseInsensitiveComponentNormalizer, defaultAttributesSetter.Call, virtual.NoNamedAttributesFactory)
+
+	// Attach a lazily initialized subdirectory whose contents (once
+	// fetched) contain two case-variant file names. This exercises the
+	// getContents()/createChildren() path that CreateChildren()'s
+	// pre-check does not cover.
+	inMemoryPrepopulatedDirectoryExpectMkdir(ctrl, handleAllocator)
+	initialContentsFetcher := mock.NewMockInitialContentsFetcher(ctrl)
+	require.NoError(t, d.CreateChildren(map[path.Component]virtual.InitialChild{
+		path.MustNewComponent("subdir"): virtual.InitialChild{}.FromDirectory(initialContentsFetcher),
+	}, false))
+
+	child, err := d.LookupChild(path.MustNewComponent("subdir"))
+	require.NoError(t, err)
+	childDirectory, childLeaf := child.GetPair()
+	require.NotNil(t, childDirectory)
+	require.Nil(t, childLeaf)
+
+	leaf1 := mock.NewMockLinkableLeaf(ctrl)
+	leaf2 := mock.NewMockLinkableLeaf(ctrl)
+	// AnyTimes: getContents() keeps initialContentsFetcher set on
+	// failure, so subsequent accesses re-trigger FetchContents and keep
+	// surfacing the error instead of silently exposing an empty dir.
+	initialContentsFetcher.EXPECT().FetchContents(gomock.Any()).Return(map[path.Component]virtual.InitialChild{
+		path.MustNewComponent("Foo"): virtual.InitialChild{}.FromLeaf(leaf1),
+		path.MustNewComponent("foo"): virtual.InitialChild{}.FromLeaf(leaf2),
+	}, nil).AnyTimes()
+
+	// The first access must surface EEXIST instead of panicking.
+	entries, err := childDirectory.ReadDir()
+	require.Equal(t, syscall.EEXIST, err)
+	require.Nil(t, entries)
+
+	// Subsequent accesses must keep surfacing the error.
+	_, _, err = childDirectory.LookupAllChildren()
+	require.Equal(t, syscall.EEXIST, err)
+}
+
+func TestInMemoryPrepopulatedDirectoryCaseSensitiveCollidingChildrenAllowed(t *testing.T) {
+	ctrl := gomock.NewController(t)
+
+	fileAllocator := mock.NewMockFileAllocator(ctrl)
+	symlinkFactory := mock.NewMockSymlinkFactory(ctrl)
+	errorLogger := mock.NewMockErrorLogger(ctrl)
+	handleAllocator := mock.NewMockStatefulHandleAllocator(ctrl)
+	inMemoryPrepopulatedDirectoryExpectMkdir(ctrl, handleAllocator)
+	defaultAttributesSetter := mock.NewMockDefaultAttributesSetter(ctrl)
+	d := virtual.NewInMemoryPrepopulatedDirectory(fileAllocator, symlinkFactory, errorLogger, handleAllocator, sort.Sort, hiddenFilesPatternForTesting.MatchString, clock.SystemClock, virtual.CaseSensitiveComponentNormalizer, defaultAttributesSetter.Call, virtual.NoNamedAttributesFactory)
+
+	// Under the case-sensitive normalizer "Foo" and "foo" are distinct
+	// and must both be attached successfully. This confirms the fix
+	// does not regress the case-sensitive (default) behavior, where
+	// the panic-invariant genuinely remains unreachable.
+	leaf1 := mock.NewMockLinkableLeaf(ctrl)
+	leaf2 := mock.NewMockLinkableLeaf(ctrl)
+	require.NoError(t, d.CreateChildren(map[path.Component]virtual.InitialChild{
+		path.MustNewComponent("Foo"): virtual.InitialChild{}.FromLeaf(leaf1),
+		path.MustNewComponent("foo"): virtual.InitialChild{}.FromLeaf(leaf2),
+	}, false))
+
+	child, err := d.LookupChild(path.MustNewComponent("Foo"))
+	require.NoError(t, err)
+	require.Equal(t, virtual.PrepopulatedDirectoryChild{}.FromLeaf(leaf1), child)
+
+	child, err = d.LookupChild(path.MustNewComponent("foo"))
+	require.NoError(t, err)
+	require.Equal(t, virtual.PrepopulatedDirectoryChild{}.FromLeaf(leaf2), child)
+}

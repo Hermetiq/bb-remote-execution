@@ -191,7 +191,7 @@ func (c *inMemoryDirectoryContents) isDeletable(hiddenFilesMatcher StringMatcher
 	return true
 }
 
-func (c *inMemoryDirectoryContents) createChildren(subtree *inMemorySubtree, children map[path.Component]InitialChild) {
+func (c *inMemoryDirectoryContents) createChildren(subtree *inMemorySubtree, children map[path.Component]InitialChild) error {
 	// Either sort or shuffle the children before inserting them
 	// into the directory. This either makes VirtualReadDir() behave
 	// deterministically, or not, based on preference.
@@ -201,14 +201,34 @@ func (c *inMemoryDirectoryContents) createChildren(subtree *inMemorySubtree, chi
 	}
 	subtree.filesystem.initialContentsSorter(namesList)
 
-	for _, name := range namesList {
+	// Reject incoming children whose names normalize to the same
+	// value (e.g. case-variant names such as "Foo" and "foo" under a
+	// case-insensitive normalizer). Without this check, the second
+	// attach() would trigger mayAttach() returning EEXIST, which
+	// attach() treats as an unreachable invariant and panics on,
+	// crashing the entire worker process. The check is done in a
+	// separate pass prior to attaching anything, so that a collision
+	// leaves the directory contents untouched.
+	seen := make(map[NormalizedComponent]struct{}, len(children))
+	normalizedNames := make([]NormalizedComponent, len(namesList))
+	for i, name := range namesList {
 		normalizedName := subtree.filesystem.normalizer.Normalize(name)
+		if _, ok := seen[normalizedName]; ok {
+			return syscall.EEXIST
+		}
+		seen[normalizedName] = struct{}{}
+		normalizedNames[i] = normalizedName
+	}
+
+	for i, name := range namesList {
+		normalizedName := normalizedNames[i]
 		if directory, leaf := children[name].GetPair(); directory != nil {
 			c.attachNewDirectory(subtree, name, normalizedName, directory)
 		} else {
 			c.attach(subtree, name, normalizedName, inMemoryDirectoryChild{}.FromLeaf(leaf))
 		}
 	}
+	return nil
 }
 
 func (c *inMemoryDirectoryContents) getEntryAtCookie(firstCookie uint64) *inMemoryDirectoryEntry {
@@ -304,9 +324,17 @@ func (i *inMemoryPrepopulatedDirectory) getContents() (*inMemoryDirectoryContent
 		if err != nil {
 			return nil, err
 		}
-		i.initialContentsFetcher = nil
 		i.contents.initialize()
-		i.contents.createChildren(i.subtree, children)
+		if err := i.contents.createChildren(i.subtree, children); err != nil {
+			// Leave initialContentsFetcher set so that subsequent
+			// accesses keep surfacing the error, instead of
+			// silently exposing an empty directory. As
+			// createChildren() detects collisions prior to
+			// attaching anything, the directory is empty at
+			// this point.
+			return nil, err
+		}
+		i.initialContentsFetcher = nil
 	}
 	return &i.contents, nil
 }
@@ -556,6 +584,22 @@ func (i *inMemoryPrepopulatedDirectory) CreateChildren(children map[path.Compone
 		return syscall.ENOENT
 	}
 
+	// Reject incoming children whose names normalize to the same
+	// value (e.g. case-variant names such as "Foo" and "foo" under a
+	// case-insensitive normalizer). This is checked prior to
+	// (potentially) detaching existing entries, so that a collision
+	// surfaces as a clean EEXIST without leaving the directory in a
+	// partially modified state.
+	seen := make(map[NormalizedComponent]struct{}, len(children))
+	for name := range children {
+		normalizedName := i.subtree.filesystem.normalizer.Normalize(name)
+		if _, ok := seen[normalizedName]; ok {
+			i.lock.Unlock()
+			return syscall.EEXIST
+		}
+		seen[normalizedName] = struct{}{}
+	}
+
 	// Remove entries that are about to be overwritten.
 	var overwrittenEntries *inMemoryDirectoryEntry
 	if overwrite {
@@ -577,7 +621,11 @@ func (i *inMemoryPrepopulatedDirectory) CreateChildren(children map[path.Compone
 		}
 	}
 
-	contents.createChildren(i.subtree, children)
+	if err := contents.createChildren(i.subtree, children); err != nil {
+		i.lock.Unlock()
+		i.postRemoveChildren(overwrittenEntries)
+		return err
+	}
 	i.lock.Unlock()
 
 	i.postRemoveChildren(overwrittenEntries)
