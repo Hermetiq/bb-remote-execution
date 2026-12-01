@@ -821,6 +821,22 @@ func (rfs *simpleRawFileSystem) Fallocate(cancel <-chan struct{}, input *fuse.Fa
 	if s != fuse.OK {
 		return s
 	}
+	// The FUSE FALLOCATE operation carries a mode bitmask (e.g.
+	// FALLOC_FL_KEEP_SIZE, FALLOC_FL_PUNCH_HOLE, FALLOC_FL_ZERO_RANGE)
+	// that is passed through verbatim by the kernel. The underlying
+	// Leaf.VirtualAllocate() only implements plain allocation (mode 0),
+	// which grows the file to offset+length. Any other mode has
+	// semantics (keep size, punch hole, zero range) that Leaf cannot
+	// honor; returning success would silently corrupt data and FilePool
+	// accounting. Reject unsupported modes honestly with EOPNOTSUPP.
+	//
+	// EOPNOTSUPP is used instead of ENOSYS, as the kernel only sets
+	// fuse_conn::no_fallocate in response to ENOSYS, which would disable
+	// all fallocate operations going forward, including the supported
+	// mode == 0 case.
+	if input.Mode != 0 {
+		return fuse.ENOTSUP
+	}
 	rfs.nodeLock.RLock()
 	i := rfs.getLeafLocked(input.NodeId)
 	rfs.nodeLock.RUnlock()
