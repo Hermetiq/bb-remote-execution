@@ -25,9 +25,9 @@ GitHub Actions should stay disabled for this repository.
 
 ## One-time setup
 
-1. Apply `cloud-native/pulumi-iac/buildkite-oidc`. It creates the
-   `bk-bb-remote-execution` service account, which only `main` builds of this
-   pipeline can impersonate.
+1. Provision the `bk-bb-remote-execution` service account and its Workload
+   Identity Federation binding. Allow only `main` builds of the
+   `bb-remote-execution` pipeline to impersonate it.
 2. Create the Buildkite pipeline with the slug `bb-remote-execution` for
    `git@github.com:Hermetiq/bb-remote-execution.git`, with the usual
    `buildkite-agent pipeline upload` step.
