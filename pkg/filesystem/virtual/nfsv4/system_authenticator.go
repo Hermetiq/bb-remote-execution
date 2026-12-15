@@ -64,16 +64,22 @@ func (a *systemAuthenticator) Authenticate(ctx context.Context, credentials, ver
 				return nil, rpcv2.OpaqueAuth{}, rpcv2.AUTH_BADCRED
 			}
 
-			// Convert to authentication metadata.
+			// Convert to authentication metadata. The configuration
+			// proto documents the expression input as JSON numbers,
+			// which decode to float64. Test vector validation also
+			// evaluates against float64. Supplying the native uint32
+			// fields would make go-jmespath's comparators (==, <, >,
+			// ...) silently return nil or compare the wrong Go types,
+			// diverging from startup validation.
 			gids := make([]any, 0, len(credentialsBody.Gids))
 			for _, gid := range credentialsBody.Gids {
-				gids = append(gids, gid)
+				gids = append(gids, float64(gid))
 			}
 			raw, err := a.metadataExtractor.Search(map[string]any{
-				"stamp":       credentialsBody.Stamp,
+				"stamp":       float64(credentialsBody.Stamp),
 				"machinename": credentialsBody.Machinename,
-				"uid":         credentialsBody.Uid,
-				"gid":         credentialsBody.Gid,
+				"uid":         float64(credentialsBody.Uid),
+				"gid":         float64(credentialsBody.Gid),
 				"gids":        gids,
 			})
 			if err != nil {

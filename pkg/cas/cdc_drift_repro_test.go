@@ -53,6 +53,7 @@ var (
 // independent stores, mirroring how the CAS is decomposed in
 // production.
 type inMemoryBlobAccess[T any] struct {
+	blobstore.NonPrefetchingBlobAccess
 	mu    sync.Mutex
 	blobs map[string]T
 }
