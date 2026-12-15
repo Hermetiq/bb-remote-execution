@@ -1225,15 +1225,15 @@ func (fs *FileSystem) Rename(ref *ffi.FileSystemRef, handle uintptr, source, tar
 		}
 	}
 
-	// Perform the rename operation. Update the per-handle record afterwards
-	// so that subsequent operations (Cleanup with delete-on-close,
+	// Perform the rename operation. Update open handle records afterwards
+	// under the pool lock so that subsequent operations (Cleanup with
+	// delete-on-close on this or another handle opened to the same entry,
 	// SetReparsePoint, further renames) operate on the file's new location
 	// rather than the stale open-time parent and name.
-	if _, _, status := openNode.parent.VirtualRename(ctx, *sourceLeafName, targetParent, *targetLeafName); status != virtual.StatusOK {
+	if _, _, status := openNode.parent.VirtualRename(ctx, openNode.name, targetParent, *targetLeafName); status != virtual.StatusOK {
 		return toNTStatus(status)
 	}
-	openNode.parent = targetParent
-	openNode.name = *targetLeafName
+	fs.openFiles.updateLocationAfterRename(openNode.node, openNode.parent, openNode.name, targetParent, *targetLeafName)
 	return nil
 }
 

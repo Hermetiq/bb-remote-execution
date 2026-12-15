@@ -2987,6 +2987,65 @@ func TestWinFSPFileSystemRenameThenCleanup(t *testing.T) {
 		// The existing TestWinFSPFileSystemSymlinkCreation tests follow the
 		// same convention of not calling Close after SetReparsePoint.
 	})
+
+	t.Run("SecondOpenHandleSeesRenamedLocationOnDelete", func(t *testing.T) {
+		// WinFSP delivers FspCleanupDelete only on the last open handle
+		// closed for a file. If handle1 renames the file and closes first
+		// while handle2 closes last with FspCleanupDelete, handle2 must
+		// also observe the updated parent and leaf name.
+		rootDirectory := mock.NewMockVirtualDirectory(ctrl)
+		dir1 := mock.NewMockVirtualDirectory(ctrl)
+		dir2 := mock.NewMockVirtualDirectory(ctrl)
+		file := mock.NewMockVirtualLeaf(ctrl)
+
+		fs := winfsp.NewFileSystem(rootDirectory, false)
+		ref := &ffi.FileSystemRef{}
+
+		// Open \dir1\file.txt twice (handle1 and handle2).
+		expectResolveSubdir(rootDirectory, "dir1", dir1, 50)
+		expectOpenFile(dir1, "file.txt", file, 606)
+		var info1 ffi.FSP_FSCTL_FILE_INFO
+		handle1, err := fs.Create(ref, "\\dir1\\file.txt", 0, windows.FILE_WRITE_DATA, 0, nil, 0, &info1)
+		require.NoError(t, err)
+
+		expectResolveSubdir(rootDirectory, "dir1", dir1, 50)
+		expectOpenFile(dir1, "file.txt", file, 606)
+		var info2 ffi.FSP_FSCTL_FILE_INFO
+		handle2, err := fs.Create(ref, "\\dir1\\file.txt", 0, windows.FILE_WRITE_DATA, 0, nil, 0, &info2)
+		require.NoError(t, err)
+
+		// Rename via handle1: \dir1\file.txt -> \dir2\newname.txt.
+		expectResolveSubdir(rootDirectory, "dir2", dir2, 51)
+		dir2.EXPECT().VirtualLookup(
+			gomock.Any(),
+			path.MustNewComponent("newname.txt"),
+			virtual.AttributesMaskFileType,
+			gomock.Any(),
+		).Return(virtual.DirectoryChild{}, virtual.StatusErrNoEnt)
+		dir1.EXPECT().VirtualRename(
+			gomock.Any(),
+			path.MustNewComponent("file.txt"),
+			dir2,
+			path.MustNewComponent("newname.txt"),
+		).Return(virtual.ChangeInfo{}, virtual.ChangeInfo{}, virtual.StatusOK)
+		require.NoError(t, fs.Rename(ref, handle1, "\\dir1\\file.txt", "\\dir2\\newname.txt", false))
+
+		// Close handle1 first (without FspCleanupDelete, as handle2 is still open).
+		fs.Cleanup(ref, handle1, "\\dir2\\newname.txt", 0)
+		file.EXPECT().VirtualClose(virtual.ShareMaskWrite)
+		fs.Close(ref, handle1)
+
+		// Close handle2 last with FspCleanupDelete: must remove dir2/newname.txt.
+		dir2.EXPECT().VirtualRemove(
+			gomock.Any(),
+			path.MustNewComponent("newname.txt"),
+			false,
+			true,
+		).Return(virtual.ChangeInfo{}, virtual.StatusOK)
+		fs.Cleanup(ref, handle2, "\\dir2\\newname.txt", ffi.FspCleanupDelete)
+		file.EXPECT().VirtualClose(virtual.ShareMaskWrite)
+		fs.Close(ref, handle2)
+	})
 }
 
 // There are no unit tests for SetSecurity as that requires WinFSP to be
