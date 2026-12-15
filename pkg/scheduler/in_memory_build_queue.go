@@ -245,15 +245,17 @@ type InMemoryBuildQueueConfiguration struct {
 	RecoveredOperationWithNoWaitersTimeout time.Duration
 }
 
-// InMemoryBuildQueue implements a BuildQueue that can distribute
-// requests through the Remote Worker protocol to worker processes. All
-// of the state of the build queue (i.e., list of queued execution
-// requests and list of workers) is kept in memory.
+// inFlightDeduplicationKey identifies actions that may share a single
+// in-flight task: the same action, routed to the same platform.
 type inFlightDeduplicationKey struct {
 	actionDigest digest.Digest
 	platform     string
 }
 
+// InMemoryBuildQueue implements a BuildQueue that can distribute
+// requests through the Remote Worker protocol to worker processes. All
+// of the state of the build queue (i.e., list of queued execution
+// requests and list of workers) is kept in memory.
 type InMemoryBuildQueue struct {
 	capabilities.Provider
 
