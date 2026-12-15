@@ -40,7 +40,10 @@ go_library(
 
 go_test(
     name = "scheduler_test",
-    srcs = ["in_memory_build_queue_test.go"],
+    srcs = [
+        "in_memory_build_queue_feedback_e2e_test.go",
+        "in_memory_build_queue_test.go",
+    ],
     # By using bufconn, there are various places where these tests leave
     # goroutines running in the background, which may cause calls
     # against mocks to get triggered after tests should have complete.
@@ -50,15 +53,20 @@ go_test(
     deps = [
         ":scheduler",
         "//internal/mock",
+        "//pkg/blobstore",
         "//pkg/proto/buildqueuestate",
         "//pkg/proto/remoteworker",
+        "//pkg/scheduler/initialsizeclass",
         "//pkg/scheduler/invocation",
         "//pkg/scheduler/platform",
+        "//pkg/scheduler/routing",
         "@bazel_remote_apis//build/bazel/remote/execution/v2:remote_execution_go_proto",
         "@com_github_buildbarn_bb_storage//pkg/auth",
+        "@com_github_buildbarn_bb_storage//pkg/blobstore",
         "@com_github_buildbarn_bb_storage//pkg/builder",
         "@com_github_buildbarn_bb_storage//pkg/clock",
         "@com_github_buildbarn_bb_storage//pkg/digest",
+        "@com_github_buildbarn_bb_storage//pkg/proto/iscc",
         "@com_github_buildbarn_bb_storage//pkg/testutil",
         "@com_github_buildbarn_bb_storage//pkg/util",
         "@com_github_google_uuid//:uuid",

@@ -819,14 +819,21 @@ func (fs *FileSystem) Overwrite(ref *ffi.FileSystemRef, handle uintptr, winfspAt
 
 	var newAttributes virtual.Attributes
 	var newAttributesMask virtual.AttributesMask
-	if !replaceAttributes {
-		// Then initialise based on the current attributes.
-		file.VirtualGetAttributes(ctx, AttributesMaskForWinFSPAttr, &newAttributes)
-	}
-
-	// Add additional attributes
 	if err := toVirtualAttributes(openNode, winfspAttributes, &newAttributes, &newAttributesMask); err != nil {
 		return err
+	}
+	// winfspAttributes are attributes in the Windows sense (i.e.
+	// FILE_ATTRIBUTE_READONLY, HIDDEN, etc.), of which the VFS only tracks
+	// READONLY.
+	if replaceAttributes && winfspAttributes&windows.FILE_ATTRIBUTE_READONLY == 0 {
+		// Replacing the attributes clears READONLY, so add the write
+		// bit if it's currently missing.
+		var currentAttributes virtual.Attributes
+		file.VirtualGetAttributes(ctx, virtual.AttributesMaskPermissions, &currentAttributes)
+		if permissions, ok := currentAttributes.GetPermissions(); ok && permissions&virtual.PermissionsWrite == 0 {
+			newAttributes.SetPermissions(permissions | virtual.PermissionsWrite)
+			newAttributesMask |= virtual.AttributesMaskPermissions
+		}
 	}
 	newAttributesMask |= virtual.AttributesMaskSizeBytes
 	newAttributes.SetSizeBytes(0)
@@ -1056,14 +1063,16 @@ func (fs *FileSystem) Cleanup(ref *ffi.FileSystemRef, handle uintptr, name strin
 		openNode.node.GetNode().VirtualSetAttributes(ctx, &attributes, attributesMask, &outAttributes)
 	}
 
-	// Check if we should delete the file.
+	// Check if we should delete the file. Use the per-handle record's
+	// parent and name, which are kept up to date by Rename, rather than the
+	// name supplied by WinFSP. WinFSP rewrites its kernel-side file name on
+	// rename, so the handle record and WinFSP's name agree; but combining
+	// the post-rename name from WinFSP with a stale open-time parent would
+	// try to remove the wrong entry.
 	if cleanupFlags&ffi.FspCleanupDelete != 0 && openNode.parent != nil {
 		directory, _ := openNode.node.GetPair()
 		isDirectory := directory != nil
-		_, fileName, err := parsePath(name)
-		if err == nil && fileName != nil {
-			openNode.parent.VirtualRemove(ctx, *fileName, isDirectory, !isDirectory)
-		}
+		openNode.parent.VirtualRemove(ctx, openNode.name, isDirectory, !isDirectory)
 	}
 }
 
@@ -1216,10 +1225,15 @@ func (fs *FileSystem) Rename(ref *ffi.FileSystemRef, handle uintptr, source, tar
 		}
 	}
 
-	// Perform the rename operation
-	if _, _, status := openNode.parent.VirtualRename(ctx, *sourceLeafName, targetParent, *targetLeafName); status != virtual.StatusOK {
+	// Perform the rename operation. Update open handle records afterwards
+	// under the pool lock so that subsequent operations (Cleanup with
+	// delete-on-close on this or another handle opened to the same entry,
+	// SetReparsePoint, further renames) operate on the file's new location
+	// rather than the stale open-time parent and name.
+	if _, _, status := openNode.parent.VirtualRename(ctx, openNode.name, targetParent, *targetLeafName); status != virtual.StatusOK {
 		return toNTStatus(status)
 	}
+	fs.openFiles.updateLocationAfterRename(openNode.node, openNode.parent, openNode.name, targetParent, *targetLeafName)
 	return nil
 }
 
@@ -1247,20 +1261,29 @@ func (fs *FileSystem) SetSecurity(ref *ffi.FileSystemRef, handle uintptr, info w
 	}
 	defer ffi.DeleteSecurityDescriptor(newSd)
 
+	currentUID, currentGID, _, err := ffi.PosixMapSecurityDescriptorToPermissions(currentSd)
+	if err != nil {
+		return err
+	}
 	uid, gid, mode, err := ffi.PosixMapSecurityDescriptorToPermissions(newSd)
 	if err != nil {
 		return err
 	}
 
-	attributes.SetOwnerGroupID(gid)
-	attributes.SetOwnerUserID(uid)
-	attributes.SetPermissions(virtual.NewPermissionsFromMode(mode))
+	var newAttributes virtual.Attributes
+	newAttributes.SetPermissions(virtual.NewPermissionsFromMode(mode))
+	// Only pass the owner and group if they change, as nodes reject
+	// any attempt to set them.
+	if uid != currentUID {
+		newAttributes.SetOwnerUserID(uid)
+	}
+	if gid != currentGID {
+		newAttributes.SetOwnerGroupID(gid)
+	}
 	var outAttributes virtual.Attributes
-	openNode.GetNode().VirtualSetAttributes(ctx,
-		&attributes,
-		virtual.AttributesMaskOwnerGroupID|virtual.AttributesMaskOwnerUserID|virtual.AttributesMaskPermissions,
-		&outAttributes)
-
+	if s := openNode.GetNode().VirtualSetAttributes(ctx, &newAttributes, 0, &outAttributes); s != virtual.StatusOK {
+		return toNTStatus(s)
+	}
 	return nil
 }
 

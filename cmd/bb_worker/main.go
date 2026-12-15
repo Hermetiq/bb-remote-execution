@@ -448,7 +448,8 @@ func main() {
 
 					// Create a per-action subdirectory in
 					// the build directory named after the
-					// action digest, so that multiple
+					// action digest or numbered
+					// sequentially, so that multiple
 					// actions may be run concurrently.
 					//
 					// Also clean the build directory every
@@ -460,6 +461,7 @@ func main() {
 							buildDirectoryIdleInvoker,
 						),
 						&sharedBuildDirectoryNextParallelActionID,
+						buildDirectoryConfiguration.ForceUnstableBuildDirectoryNames,
 					)
 
 					workerID := map[string]string{}
@@ -487,11 +489,10 @@ func main() {
 					)
 
 					if prefetchingConfiguration != nil {
-						prefetchReadInfo := casInfo.ReadInfo
-						prefetchReadInfo.ChunkBytesReader = re_cas.NewExistencePreconditionReader(casInfo.ChunkBytesReader)
 						buildExecutor = builder.NewPrefetchingBuildExecutor(
 							buildExecutor,
-							prefetchReadInfo,
+							casInfo.ReadInfo,
+							casInfo.ChunkStorage,
 							directoryFetcher,
 							inputDownloadConcurrencySemaphore,
 							fileSystemAccessCache,
