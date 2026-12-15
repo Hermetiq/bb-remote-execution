@@ -233,6 +233,11 @@ type InMemoryBuildQueueConfiguration struct {
 // requests through the Remote Worker protocol to worker processes. All
 // of the state of the build queue (i.e., list of queued execution
 // requests and list of workers) is kept in memory.
+type inFlightDeduplicationKey struct {
+	actionDigest digest.Digest
+	platform     string
+}
+
 type InMemoryBuildQueue struct {
 	capabilities.Provider
 
@@ -253,10 +258,10 @@ type InMemoryBuildQueue struct {
 	// results for historical actions, up to a certain degree.
 	operationsNameMap map[string]*operation
 
-	// Map of each task that does not have DoNotCache set by digest.
-	// This map is used to deduplicate concurrent requests for the
-	// same action.
-	inFlightDeduplicationMap map[digest.Digest]*task
+	// Map of each task that does not have DoNotCache set by digest
+	// and routed platform. This map is used to deduplicate concurrent
+	// requests for the same action.
+	inFlightDeduplicationMap map[inFlightDeduplicationKey]*task
 
 	// Time value that is updated during every mutation of build
 	// queue state. This reduces the number of clock accesses, while
@@ -349,7 +354,7 @@ func NewInMemoryBuildQueue(actionReader reader.Reader[*remoteexecution.Action], 
 		platformQueuesTrie:                  platform.NewTrie(),
 		sizeClassQueues:                     map[sizeClassKey]*sizeClassQueue{},
 		operationsNameMap:                   map[string]*operation{},
-		inFlightDeduplicationMap:            map[digest.Digest]*task{},
+		inFlightDeduplicationMap:            map[inFlightDeduplicationKey]*task{},
 		executeAuthorizer:                   executeAuthorizer,
 		modifyDrainsAuthorizer:              modifyDrainsAuthorizer,
 		killOperationsAuthorizer:            killOperationsAuthorizer,
@@ -485,10 +490,26 @@ func (bq *InMemoryBuildQueue) Execute(in *remoteexecution.ExecuteRequest, out re
 	bq.enter(bq.clock.Now())
 	defer bq.leave()
 
-	if t, ok := bq.inFlightDeduplicationMap[actionDigest]; ok {
+	deduplicationKey := inFlightDeduplicationKey{
+		actionDigest: actionDigest,
+		platform:     platformKey.GetPlatformString(),
+	}
+	if t, ok := bq.inFlightDeduplicationMap[deduplicationKey]; ok && !action.DoNotCache && proto.Equal(action.Platform, t.desiredState.Action.Platform) {
 		// A task for the same action digest already exists
 		// against which we may deduplicate. No need to create a
 		// task.
+		//
+		// As ActionRouter.RouteAction() may return an Action that
+		// is mutated per request (e.g. based on requestMetadata),
+		// deduplication is only permitted when the current
+		// request's routing matches the existing task's. Concretely,
+		// the current request must be cacheable (DoNotCache not
+		// set, mirroring the insertion condition below) and the
+		// routed Platform must match the one the existing task is
+		// executing under. Requests that route to a different
+		// platform, or that the router marks DoNotCache, must not be
+		// served a shared result; they fall through to create a
+		// fresh task.
 		initialSizeClassSelector.Abandoned()
 		scq := t.getCurrentSizeClassQueue()
 		i := scq.getOrCreateInvocation(bq, invocationKeys)
@@ -546,8 +567,9 @@ func (bq *InMemoryBuildQueue) Execute(in *remoteexecution.ExecuteRequest, out re
 	actionWithCustomTimeout := *action
 	actionWithCustomTimeout.Timeout = durationpb.New(timeout)
 	t := &task{
-		operations:   map[*invocation]*operation{},
-		actionDigest: actionDigest,
+		operations:       map[*invocation]*operation{},
+		actionDigest:     actionDigest,
+		deduplicationKey: deduplicationKey,
 		desiredState: remoteworker.DesiredState_Executing{
 			ActionDigest:       in.ActionDigest,
 			Action:             &actionWithCustomTimeout,
@@ -563,7 +585,7 @@ func (bq *InMemoryBuildQueue) Execute(in *remoteexecution.ExecuteRequest, out re
 		stageChangeWakeup:       make(chan struct{}),
 	}
 	if !action.DoNotCache {
-		bq.inFlightDeduplicationMap[actionDigest] = t
+		bq.inFlightDeduplicationMap[deduplicationKey] = t
 		scq.inFlightDeduplicationsNew.Inc()
 	}
 	i := scq.getOrCreateInvocation(bq, invocationKeys)
@@ -766,7 +788,7 @@ func (bq *InMemoryBuildQueue) GetOperation(ctx context.Context, request *buildqu
 	if !ok {
 		return nil, status.Errorf(codes.NotFound, "Operation %#v not found", request.OperationName)
 	}
-	s := o.getOperationState(bq)
+	s := o.getOperationState(bq, true)
 	s.Name = ""
 	return &buildqueuestate.GetOperationResponse{
 		Operation: s,
@@ -794,6 +816,17 @@ func getPaginationInfo(n int, pageSize uint32, f func(int) bool) (*buildqueuesta
 // contacts the scheduler, it is requested to stop executing the
 // operation.
 func (bq *InMemoryBuildQueue) KillOperations(ctx context.Context, request *buildqueuestate.KillOperationsRequest) (*emptypb.Empty, error) {
+	// KillOperationsRequest.status is optional and documented as "The
+	// error to return to clients as part of the ExecuteResponse". A nil
+	// status (legal in proto3) or an explicit OK status would, however,
+	// cause killed operations to look like successful executions to
+	// clients and downstream consumers. Normalize those to a non-OK
+	// default, matching what all other callers that complete tasks with
+	// completedByWorker=false hardcode.
+	killStatus := request.Status
+	if killStatus == nil || status.FromProto(killStatus).Code() == codes.OK {
+		killStatus = status.New(codes.Unavailable, "Operation was killed administratively").Proto()
+	}
 	switch filter := request.Filter.GetType().(type) {
 	case *buildqueuestate.KillOperationsRequest_Filter_OperationName:
 		for {
@@ -818,7 +851,7 @@ func (bq *InMemoryBuildQueue) KillOperations(ctx context.Context, request *build
 			// reacquiring the lock. Otherwise we retry.
 			bq.enter(bq.clock.Now())
 			if o == bq.operationsNameMap[filter.OperationName] {
-				o.task.complete(bq, &remoteexecution.ExecuteResponse{Status: request.Status}, false)
+				o.task.complete(bq, &remoteexecution.ExecuteResponse{Status: killStatus}, false)
 				bq.leave()
 				return &emptypb.Empty{}, nil
 			}
@@ -843,7 +876,7 @@ func (bq *InMemoryBuildQueue) KillOperations(ctx context.Context, request *build
 		if len(scq.workers) > 0 {
 			return nil, status.Error(codes.FailedPrecondition, "Cannot kill operations, as size class queue still has workers")
 		}
-		scq.rootInvocation.cancelAllQueuedOperations(bq, request.Status)
+		scq.rootInvocation.cancelAllQueuedOperations(bq, killStatus)
 		return &emptypb.Empty{}, nil
 	default:
 		return nil, status.Error(codes.InvalidArgument, "Unknown filter provided")
@@ -883,7 +916,7 @@ func (bq *InMemoryBuildQueue) ListOperations(ctx context.Context, request *build
 	operations := make([]*buildqueuestate.OperationState, 0, len(nameListRegion))
 	for _, name := range nameListRegion {
 		o := bq.operationsNameMap[name]
-		operations = append(operations, o.getOperationState(bq))
+		operations = append(operations, o.getOperationState(bq, true))
 	}
 	return &buildqueuestate.ListOperationsResponse{
 		Operations:     operations,
@@ -1038,7 +1071,7 @@ func (bq *InMemoryBuildQueue) ListQueuedOperations(ctx context.Context, request 
 	queuedOperationsRegion := i.queuedOperations[paginationInfo.StartIndex:endIndex]
 	queuedOperations := make([]*buildqueuestate.OperationState, 0, queuedOperationsRegion.Len())
 	for _, o := range queuedOperationsRegion {
-		s := o.getOperationState(bq)
+		s := o.getOperationState(bq, true)
 		s.InvocationName = nil
 		queuedOperations = append(queuedOperations, s)
 	}
@@ -1046,6 +1079,39 @@ func (bq *InMemoryBuildQueue) ListQueuedOperations(ctx context.Context, request 
 		QueuedOperations: queuedOperations,
 		PaginationInfo:   paginationInfo,
 	}, nil
+}
+
+func (w *worker) getWorkerState(bq *InMemoryBuildQueue, scq *sizeClassQueue, includeCurrentOperation bool) *buildqueuestate.WorkerState {
+	var currentOperation *buildqueuestate.OperationState
+	if includeCurrentOperation && w.currentTask != nil {
+		// A task may have more than one operation
+		// associated with it, in case deduplication of
+		// in-flight requests occurred. For the time
+		// being, let's not expose the concept of tasks
+		// through the web UI yet. Just show one of the
+		// operations.
+		//
+		// Do make this deterministic by picking the
+		// operation with the lowest name,
+		// alphabetically.
+		var o *operation
+		for _, oCheck := range w.currentTask.operations {
+			if o == nil || o.name > oCheck.name {
+				o = oCheck
+			}
+		}
+		currentOperation = o.getOperationState(bq, false)
+		currentOperation.InvocationName = nil
+		currentOperation.Stage = nil
+	}
+	workerID := w.workerKey.getWorkerID()
+	workerState := &buildqueuestate.WorkerState{
+		Id:               workerID,
+		Timeout:          bq.cleanupQueue.getTimestamp(w.cleanupKey),
+		CurrentOperation: currentOperation,
+		Drained:          w.isDrained(scq, workerID),
+	}
+	return workerState
 }
 
 // ListWorkers returns basic properties of all workers for a given
@@ -1057,41 +1123,52 @@ func (bq *InMemoryBuildQueue) ListWorkers(ctx context.Context, request *buildque
 		startAfterWorkerKey = &workerKey
 	}
 
+	filter := request.Filter
+	if filter == nil {
+		return nil, status.Error(codes.InvalidArgument, "No filter specified")
+	}
+
 	bq.enter(bq.clock.Now())
 	defer bq.leave()
 
 	// Obtain IDs of all workers in sorted order.
 	var scq *sizeClassQueue
 	var keyList []string
-	switch filter := request.Filter.GetType().(type) {
+	switch filterType := filter.Type.(type) {
 	case *buildqueuestate.ListWorkersRequest_Filter_All:
 		var err error
-		scq, err = bq.getSizeClassQueueByName(filter.All)
+		scq, err = bq.getSizeClassQueueByName(filterType.All)
 		if err != nil {
 			return nil, err
 		}
 		for workerKey := range scq.workers {
-			keyList = append(keyList, string(workerKey))
+			if workerMatchesPattern(workerKey.getWorkerID(), request.Filter.GetWorkerIdPattern()) {
+				keyList = append(keyList, string(workerKey))
+			}
 		}
 	case *buildqueuestate.ListWorkersRequest_Filter_Executing:
 		var i *invocation
 		var err error
-		i, scq, err = bq.getInvocationByName(filter.Executing)
+		i, scq, err = bq.getInvocationByName(filterType.Executing)
 		if err != nil {
 			return nil, err
 		}
 		for w := range i.executingWorkers {
-			keyList = append(keyList, string(w.workerKey))
+			if workerMatchesPattern(w.workerKey.getWorkerID(), request.Filter.GetWorkerIdPattern()) {
+				keyList = append(keyList, string(w.workerKey))
+			}
 		}
 	case *buildqueuestate.ListWorkersRequest_Filter_IdleSynchronizing:
 		var i *invocation
 		var err error
-		i, scq, err = bq.getInvocationByName(filter.IdleSynchronizing)
+		i, scq, err = bq.getInvocationByName(filterType.IdleSynchronizing)
 		if err != nil {
 			return nil, err
 		}
 		for _, entry := range i.idleSynchronizingWorkers {
-			keyList = append(keyList, string(entry.worker.workerKey))
+			if workerMatchesPattern(entry.worker.workerKey.getWorkerID(), request.Filter.GetWorkerIdPattern()) {
+				keyList = append(keyList, string(entry.worker.workerKey))
+			}
 		}
 	default:
 		return nil, status.Error(codes.InvalidArgument, "Unknown filter provided")
@@ -1107,35 +1184,7 @@ func (bq *InMemoryBuildQueue) ListWorkers(ctx context.Context, request *buildque
 	for _, key := range keyListRegion {
 		workerKey := workerKey(key)
 		w := scq.workers[workerKey]
-		var currentOperation *buildqueuestate.OperationState
-		if t := w.currentTask; t != nil {
-			// A task may have more than one operation
-			// associated with it, in case deduplication of
-			// in-flight requests occurred. For the time
-			// being, let's not expose the concept of tasks
-			// through the web UI yet. Just show one of the
-			// operations.
-			//
-			// Do make this deterministic by picking the
-			// operation with the lowest name,
-			// alphabetically.
-			var o *operation
-			for _, oCheck := range t.operations {
-				if o == nil || o.name > oCheck.name {
-					o = oCheck
-				}
-			}
-			currentOperation = o.getOperationState(bq)
-			currentOperation.InvocationName = nil
-			currentOperation.Stage = nil
-		}
-		workerID := workerKey.getWorkerID()
-		workers = append(workers, &buildqueuestate.WorkerState{
-			Id:               workerID,
-			Timeout:          bq.cleanupQueue.getTimestamp(w.cleanupKey),
-			CurrentOperation: currentOperation,
-			Drained:          w.isDrained(scq, workerID),
-		})
+		workers = append(workers, w.getWorkerState(bq, scq, true))
 	}
 	return &buildqueuestate.ListWorkersResponse{
 		Workers:        workers,
@@ -2307,7 +2356,7 @@ func (o *operation) remove(bq *InMemoryBuildQueue) {
 	delete(t.operations, o.invocation)
 }
 
-func (o *operation) getOperationState(bq *InMemoryBuildQueue) *buildqueuestate.OperationState {
+func (o *operation) getOperationState(bq *InMemoryBuildQueue, includeStage bool) *buildqueuestate.OperationState {
 	i := o.invocation
 	t := o.task
 	sizeClassKey := t.getCurrentSizeClassQueue().getKey()
@@ -2330,18 +2379,20 @@ func (o *operation) getOperationState(bq *InMemoryBuildQueue) *buildqueuestate.O
 		InstanceNameSuffix: t.desiredState.InstanceNameSuffix,
 		DigestFunction:     t.desiredState.DigestFunction,
 	}
-	switch t.getStage() {
-	case remoteexecution.ExecutionStage_QUEUED:
-		s.Stage = &buildqueuestate.OperationState_Queued{
-			Queued: &emptypb.Empty{},
-		}
-	case remoteexecution.ExecutionStage_EXECUTING:
-		s.Stage = &buildqueuestate.OperationState_Executing{
-			Executing: &emptypb.Empty{},
-		}
-	case remoteexecution.ExecutionStage_COMPLETED:
-		s.Stage = &buildqueuestate.OperationState_Completed{
-			Completed: t.executeResponse,
+	if includeStage {
+		switch t.getStage() {
+		case remoteexecution.ExecutionStage_QUEUED:
+			s.Stage = &buildqueuestate.OperationState_Queued{
+				Queued: &emptypb.Empty{},
+			}
+		case remoteexecution.ExecutionStage_EXECUTING:
+			s.Stage = &buildqueuestate.OperationState_Executing{
+				Executing: t.currentWorker.getWorkerState(bq, t.getCurrentSizeClassQueue(), false),
+			}
+		case remoteexecution.ExecutionStage_COMPLETED:
+			s.Stage = &buildqueuestate.OperationState_Completed{
+				Completed: t.executeResponse,
+			}
 		}
 	}
 	return s
@@ -2361,9 +2412,10 @@ func (o *operation) maybeStartCleanup(bq *InMemoryBuildQueue) {
 // may be multiple in case multiple clients request that the same action
 // is built and deduplication is performed.
 type task struct {
-	operations   map[*invocation]*operation
-	actionDigest digest.Digest
-	desiredState remoteworker.DesiredState_Executing
+	operations       map[*invocation]*operation
+	actionDigest     digest.Digest
+	deduplicationKey inFlightDeduplicationKey
+	desiredState     remoteworker.DesiredState_Executing
 
 	// The name of the target that triggered this operation. This
 	// field is not strictly necessary to implement the BuildQueue
@@ -2554,7 +2606,7 @@ func (t *task) complete(bq *InMemoryBuildQueue, executeResponse *remoteexecution
 	// which may request that the task is re-executed.
 	pq := currentSCQ.platformQueue
 	var expectedDuration, timeout time.Duration
-	if code, actionResult := status.FromProto(executeResponse.Status).Code(), executeResponse.Result; code == codes.OK && actionResult.GetExitCode() == 0 {
+	if code, actionResult := status.FromProto(executeResponse.Status).Code(), executeResponse.Result; completedByWorker && code == codes.OK && actionResult.GetExitCode() == 0 {
 		// The task succeeded, but we're still getting
 		// instructed to run the task again for training
 		// purposes. If that happens, create a new task that
@@ -2637,7 +2689,9 @@ func (t *task) complete(bq *InMemoryBuildQueue, executeResponse *remoteexecution
 		// after completion. This reduces memory usage
 		// significantly. Keep the Action digest, so that
 		// there's still a way to figure out what the task was.
-		delete(bq.inFlightDeduplicationMap, t.actionDigest)
+		if bq.inFlightDeduplicationMap[t.deduplicationKey] == t {
+			delete(bq.inFlightDeduplicationMap, t.deduplicationKey)
+		}
 		t.executeResponse = executeResponse
 		t.desiredState.Action = nil
 		close(t.stageChangeWakeup)

@@ -3,6 +3,8 @@ package virtual_test
 import (
 	"context"
 	"io"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 
@@ -690,4 +692,134 @@ func TestPoolBackedFileAllocatorVirtualClose(t *testing.T) {
 	}
 	underlyingFile.EXPECT().Close()
 	f.VirtualClose(virtual.ShareMaskWrite)
+}
+
+// TestPoolBackedFileAllocatorAppendOutputPathPersistencyDirectoryNodeConcurrentMutation
+// exercises the ApplyAppendOutputPathPersistencyDirectoryNode code path
+// while the file is being mutated concurrently. The persistency code
+// path must read the file's cached digest and executable bit atomically
+// under the file's read lock; an unlocked re-read may observe
+// digest.BadDigest (whose GetProto() panics) or race with writers.
+//
+// Run with the race detector enabled to confirm there is no data race:
+//
+//	bazel test --test_output=errors --@rules_go//go/config:race //pkg/filesystem/virtual:virtual_test
+func TestPoolBackedFileAllocatorAppendOutputPathPersistencyDirectoryNodeConcurrentMutation(t *testing.T) {
+	ctrl, ctx := gomock.WithContext(context.Background(), t)
+
+	filePool := mock.NewMockFilePool(ctrl)
+	underlyingFile := mock.NewMockFileReadWriter(ctrl)
+	filePool.EXPECT().NewFile(pool.ZeroHoleSource, uint64(0)).Return(underlyingFile, nil)
+
+	// WriteAt is used both for the initial write and for the
+	// concurrent invalidations of the cached digest. ReadAt is used
+	// by ApplyGetBazelOutputServiceStat to recompute the cached
+	// digest, toggling it back to a valid value between invalidations.
+	underlyingFile.EXPECT().WriteAt([]byte("Hello"), int64(0)).Return(5, nil).AnyTimes()
+	underlyingFile.EXPECT().ReadAt(gomock.Any(), int64(0)).DoAndReturn(
+		func(p []byte, off int64) (int, error) {
+			return copy(p, "Hello"), io.EOF
+		},
+	).AnyTimes()
+	underlyingFile.EXPECT().Close()
+
+	errorLogger := mock.NewMockErrorLogger(ctrl)
+	defaultAttributesSetter := mock.NewMockDefaultAttributesSetter(ctrl)
+	defaultAttributesSetter.EXPECT().Call(gomock.Any(), gomock.Any()).AnyTimes()
+
+	f, err := virtual.NewPoolBackedFileAllocator(filePool, errorLogger, defaultAttributesSetter.Call, virtual.NoNamedAttributesFactory).
+		NewFile(pool.ZeroHoleSource, false, 0, virtual.ShareMaskRead|virtual.ShareMaskWrite)
+	require.NoError(t, err)
+
+	// Seed the file with contents "Hello" and release the writable
+	// descriptor so that the cached digest can be computed.
+	n, s := f.VirtualWrite(ctx, []byte("Hello"), 0)
+	require.Equal(t, virtual.StatusOK, s)
+	require.Equal(t, 5, n)
+	f.VirtualClose(virtual.ShareMaskWrite)
+
+	// Compute and cache the file's digest. After this call the file
+	// retains a single read reference and holds a valid cached digest.
+	digestFunction := digest.MustNewFunction("example", remoteexecution.DigestFunction_SHA256)
+	pStat := virtual.ApplyGetBazelOutputServiceStat{DigestFunction: &digestFunction}
+	require.True(t, f.VirtualApply(&pStat))
+	require.NoError(t, pStat.Err)
+
+	defer func() {
+		f.VirtualClose(virtual.ShareMaskRead)
+		f.Unlink()
+	}()
+
+	const iterations = 200
+	var wg sync.WaitGroup
+	var fileNodesAppended atomic.Int64
+
+	// Reader: repeatedly dispatch the persistency append operation.
+	// This is the operation executed by bb_clientd's FinalizeBuild
+	// walk while FUSE/NFS handlers may mutate the file concurrently.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < iterations; i++ {
+			var directory outputpathpersistency.Directory
+			pAppend := virtual.ApplyAppendOutputPathPersistencyDirectoryNode{
+				Directory: &directory,
+				Name:      path.MustNewComponent("hello.txt"),
+			}
+			f.VirtualApply(&pAppend)
+			if l := len(directory.Files); l > 0 {
+				fileNodesAppended.Add(int64(l))
+			}
+		}
+	}()
+
+	// Writer: alternate between invalidating the cached digest
+	// (VirtualWrite) and toggling the executable bit
+	// (VirtualSetAttributes with permissions). Both mutate fields the
+	// persistency path reads.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < iterations; i++ {
+			if i%2 == 0 {
+				if _, status := f.VirtualWrite(ctx, []byte("Hello"), 0); status != virtual.StatusOK {
+					t.Errorf("VirtualWrite returned status %v", status)
+					return
+				}
+			} else {
+				if status := f.VirtualSetAttributes(
+					ctx,
+					(&virtual.Attributes{}).SetPermissions(virtual.PermissionsRead|virtual.PermissionsWrite|virtual.PermissionsExecute),
+					0,
+					&virtual.Attributes{},
+				); status != virtual.StatusOK {
+					t.Errorf("VirtualSetAttributes returned status %v", status)
+					return
+				}
+			}
+		}
+	}()
+
+	// Digest computer: periodically recompute and cache the digest so
+	// that the reader continues to observe a non-BadDigest value and
+	// exercises the FileNode append path.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < iterations; i++ {
+			p := virtual.ApplyGetBazelOutputServiceStat{DigestFunction: &digestFunction}
+			f.VirtualApply(&p)
+			if p.Err != nil {
+				t.Errorf("ApplyGetBazelOutputServiceStat returned err %v", p.Err)
+				return
+			}
+		}
+	}()
+
+	wg.Wait()
+
+	// The reader must have entered the FileNode append path at least
+	// once; otherwise the test would not actually exercise the
+	// racy code.
+	require.Greater(t, fileNodesAppended.Load(), int64(0), "Persistency append path was never exercised")
 }
