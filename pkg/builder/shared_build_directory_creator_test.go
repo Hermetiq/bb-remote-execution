@@ -225,8 +225,7 @@ func TestSharedBuildDirectoryCreatorSuccessForceUnstableNames(t *testing.T) {
 	// When configured to use sequential names only, actions that
 	// do not run in parallel are also executed in a subdirectory
 	// that is named incrementally. Two instances of the same
-	// action thus use different subdirectories, meaning the second
-	// execution cannot collide with the first one's directory.
+	// action thus use different subdirectories.
 	baseBuildDirectoryCreator.EXPECT().GetBuildDirectory(ctx, &actionDigest).
 		Return(baseBuildDirectory, baseBuildDirectoryPath, nil)
 	baseBuildDirectory.EXPECT().Mkdir(path.MustNewComponent("1"), os.FileMode(0o777))

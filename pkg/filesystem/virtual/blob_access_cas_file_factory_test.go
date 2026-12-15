@@ -101,9 +101,14 @@ func TestBlobAccessCASFileFactoryVirtualRead(t *testing.T) {
 		chunkMappingFetcher.EXPECT().FetchChunkMapping(gomock.Any(), helloWorldDigest).Return(mapping, nil)
 		chunkBytesReader.EXPECT().Read(gomock.Any(), chunkDigestHello).Return([]byte("hello"), nil)
 		chunkBytesReader.EXPECT().Read(gomock.Any(), chunkDigestWorld).Return(nil, nil)
+		// The second chunk reads short (returning zero bytes with no
+		// error). ReadBlobAt detects the inconsistency against the chunk
+		// mapping, which declares this chunk to be 6 bytes long, and
+		// fails with a size mismatch instead of silently truncating the
+		// read and claiming EOF at the wrong offset.
 		errorLogger.EXPECT().Log(testutil.EqStatus(t, status.Error(
-			codes.Unknown,
-			"Failed to read from 3-5eb63bbbe01eeed093cb22bb8f5acdc3-11-example at offset 0: Read 5 bytes instead of 11 from 3-5eb63bbbe01eeed093cb22bb8f5acdc3-11-example at offset 0: EOF",
+			codes.Internal,
+			"Failed to read from 3-5eb63bbbe01eeed093cb22bb8f5acdc3-11-example at offset 0: Read 5 bytes instead of 11 from 3-5eb63bbbe01eeed093cb22bb8f5acdc3-11-example at offset 0: Chunk at index 1 of 3-5eb63bbbe01eeed093cb22bb8f5acdc3-11-example has size 0 bytes, while 6 bytes were expected",
 		)))
 
 		buf := make([]byte, 64)
