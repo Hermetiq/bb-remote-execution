@@ -12,6 +12,13 @@ go_library(
         "local_runner_unix.go",
         "local_runner_windows.go",
         "path_existence_checking_runner.go",
+        "persistent_runner.go",
+        "persistent_worker_adapter.go",
+        "persistent_worker_process.go",
+        "persistent_worker_process_nonwindows.go",
+        "persistent_worker_process_windows.go",
+        "persistent_worker_resource_usage_linux.go",
+        "persistent_worker_resource_usage_nonlinux.go",
         "string_template.go",
         "temporary_directory_installing_runner.go",
         "temporary_directory_symlinking_runner.go",
@@ -25,40 +32,66 @@ go_library(
         "@com_github_buildbarn_bb_storage//pkg/filesystem",
         "@com_github_buildbarn_bb_storage//pkg/filesystem/path",
         "@com_github_buildbarn_bb_storage//pkg/util",
+        "@com_github_google_uuid//:uuid",
         "@org_golang_google_grpc//codes",
         "@org_golang_google_grpc//status",
         "@org_golang_google_protobuf//proto",
         "@org_golang_google_protobuf//types/known/anypb",
+        "@org_golang_google_protobuf//types/known/durationpb",
         "@org_golang_google_protobuf//types/known/emptypb",
     ] + select({
+        "@rules_go//go/platform:aix": [
+            "//pkg/proto/resourceusage",
+        ],
         "@rules_go//go/platform:android": [
             "//pkg/proto/resourceusage",
-            "@org_golang_google_protobuf//types/known/durationpb",
             "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:darwin": [
             "//pkg/proto/resourceusage",
-            "@org_golang_google_protobuf//types/known/durationpb",
             "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:dragonfly": [
+            "//pkg/proto/resourceusage",
         ],
         "@rules_go//go/platform:freebsd": [
             "//pkg/proto/resourceusage",
-            "@org_golang_google_protobuf//types/known/durationpb",
             "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:illumos": [
+            "//pkg/proto/resourceusage",
         ],
         "@rules_go//go/platform:ios": [
             "//pkg/proto/resourceusage",
-            "@org_golang_google_protobuf//types/known/durationpb",
             "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:js": [
+            "//pkg/proto/resourceusage",
         ],
         "@rules_go//go/platform:linux": [
             "//pkg/proto/resourceusage",
-            "@org_golang_google_protobuf//types/known/durationpb",
             "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:netbsd": [
+            "//pkg/proto/resourceusage",
+        ],
+        "@rules_go//go/platform:openbsd": [
+            "//pkg/proto/resourceusage",
+        ],
+        "@rules_go//go/platform:osx": [
+            "//pkg/proto/resourceusage",
+        ],
+        "@rules_go//go/platform:plan9": [
+            "//pkg/proto/resourceusage",
+        ],
+        "@rules_go//go/platform:qnx": [
+            "//pkg/proto/resourceusage",
+        ],
+        "@rules_go//go/platform:solaris": [
+            "//pkg/proto/resourceusage",
         ],
         "@rules_go//go/platform:windows": [
             "//pkg/proto/resourceusage",
-            "@org_golang_google_protobuf//types/known/durationpb",
             "@org_golang_x_sys//windows",
         ],
         "//conditions:default": [],
@@ -72,9 +105,17 @@ go_test(
         "clean_runner_test.go",
         "local_runner_test.go",
         "path_existence_checking_runner_test.go",
+        "persistent_runner_decorators_test.go",
+        "persistent_runner_test.go",
+        "persistent_worker_adapter_test.go",
+        "persistent_worker_process_test.go",
         "string_template_test.go",
         "temporary_directory_symlinking_runner_test.go",
     ],
+    data = ["//pkg/runner/testdata/fake_worker"],
+    env = {
+        "FAKE_WORKER_BINARY": "$(rlocationpath //pkg/runner/testdata/fake_worker)",
+    },
     deps = [
         ":runner",
         "//internal/mock",
@@ -84,10 +125,12 @@ go_test(
         "@com_github_buildbarn_bb_storage//pkg/filesystem",
         "@com_github_buildbarn_bb_storage//pkg/filesystem/path",
         "@com_github_buildbarn_bb_storage//pkg/testutil",
+        "@com_github_google_uuid//:uuid",
         "@com_github_stretchr_testify//require",
         "@org_golang_google_grpc//codes",
         "@org_golang_google_grpc//status",
         "@org_golang_google_protobuf//types/known/emptypb",
         "@org_uber_go_mock//gomock",
+        "@rules_go//go/runfiles",
     ],
 )

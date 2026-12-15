@@ -50,6 +50,11 @@ import (
 	"go.opentelemetry.io/otel"
 )
 
+// persistentWorkerSessionCleanupTimeout bounds each session cleanup attempt
+// independently of action cancellation when the runner is unresponsive.
+// Thirty seconds is an operational grace period, not a worker protocol timeout.
+const persistentWorkerSessionCleanupTimeout = 30 * time.Second
+
 func main() {
 	program.RunMain(func(ctx context.Context, siblingsGroup, dependenciesGroup program.Group) error {
 		if len(os.Args) != 2 {
@@ -377,7 +382,11 @@ func main() {
 				}
 				runnerClient := runner_pb.NewRunnerClient(runnerConnection)
 
-				for threadID := uint64(0); threadID < runnerConfiguration.Concurrency; threadID++ {
+				// Resources that can be used to run a single action
+				// at a time. These are needed by every thread, and
+				// by every persistent worker, as those may be used by
+				// any thread.
+				newExecutionResources := func() builder.PersistentWorkerSessionResources {
 					// Features like the virtual file system
 					// and HTTP execution timeout
 					// compensators require us to use a
@@ -403,7 +412,7 @@ func main() {
 						localReadInfo.CDCParametersFetcher = re_cas.NewSuspendingParametersFetcher(casInfo.CDCParametersFetcher, suspendableClock)
 					}
 
-					// Per-worker separate writer of the Content
+					// Separate writer of the Content
 					// Addressable Storage that batches writes after
 					// completing the build action.
 					blobUploader, blobUploaderFlusher := re_cas.NewBatchingBlobUploader(
@@ -466,6 +475,46 @@ func main() {
 						&sharedBuildDirectoryNextParallelActionID,
 						buildDirectoryConfiguration.ForceUnstableBuildDirectoryNames,
 					)
+					return builder.PersistentWorkerSessionResources{
+						BuildDirectoryCreator: buildDirectoryCreator,
+						ReadInfo:              localReadInfo,
+						BlobUploader:          blobUploader,
+						Flush:                 blobUploaderFlusher,
+						FilePool:              pool.NewQuotaEnforcingFilePool(filePool, runnerConfiguration.MaximumFilePoolFileCount, runnerConfiguration.MaximumFilePoolSizeBytes),
+						Clock:                 executionTimeoutClock,
+					}
+				}
+
+				var persistentWorkerSessionPool *builder.PersistentWorkerSessionPool
+				if runnerConfiguration.EnablePersistentWorkers {
+					maximumPersistentWorkers := runnerConfiguration.MaximumPersistentWorkers
+					if maximumPersistentWorkers == 0 {
+						maximumPersistentWorkers = runnerConfiguration.Concurrency
+					}
+					if maximumPersistentWorkers < runnerConfiguration.Concurrency {
+						return status.Errorf(codes.InvalidArgument, "Maximum number of persistent workers is %d, which is lower than the runner's concurrency of %d", maximumPersistentWorkers, runnerConfiguration.Concurrency)
+					}
+					sessionResources := make([]builder.PersistentWorkerSessionResources, 0, maximumPersistentWorkers)
+					for i := uint64(0); i < maximumPersistentWorkers; i++ {
+						sessionResources = append(sessionResources, newExecutionResources())
+					}
+					persistentWorkerSessionPool = builder.NewPersistentWorkerSessionPool(
+						context.WithoutCancel(ctx),
+						runner_pb.NewPersistentRunnerClient(runnerConnection),
+						clock.SystemClock,
+						persistentWorkerSessionCleanupTimeout,
+						sessionResources,
+					)
+					dependenciesGroup.Go(func(ctx context.Context, siblingsGroup, dependenciesGroup program.Group) error {
+						persistentWorkerSessionPool.KeepLeasesAlive(ctx)
+						return nil
+					})
+				} else if runnerConfiguration.MaximumPersistentWorkers != 0 {
+					return status.Error(codes.InvalidArgument, "Maximum number of persistent workers is set, but persistent workers are not enabled")
+				}
+
+				for threadID := uint64(0); threadID < runnerConfiguration.Concurrency; threadID++ {
+					resources := newExecutionResources()
 
 					workerID := map[string]string{}
 					if runnerConfiguration.Concurrency > 1 {
@@ -479,12 +528,13 @@ func main() {
 						return util.StatusWrap(err, "Failed to marshal worker ID")
 					}
 
+					commandReader := re_cas.NewExistencePreconditionReader(cas.NewMessageReader[remoteexecution.Command](resources.ReadInfo, int(configuration.MaximumMessageSizeBytes)))
 					buildExecutor := builder.NewLocalBuildExecutor(
-						re_cas.NewExistencePreconditionReader(cas.NewMessageReader[remoteexecution.Command](localReadInfo, int(configuration.MaximumMessageSizeBytes))),
-						blobUploader,
-						buildDirectoryCreator,
+						commandReader,
+						resources.BlobUploader,
+						resources.BuildDirectoryCreator,
 						runnerClient,
-						executionTimeoutClock,
+						resources.Clock,
 						maximumWritableFileUploadDelay,
 						inputRootCharacterDevices,
 						runnerConfiguration.EnvironmentVariables,
@@ -506,18 +556,32 @@ func main() {
 						)
 					}
 
-					buildExecutor = builder.NewMetricsBuildExecutor(
-						builder.NewFilePoolStatsBuildExecutor(
-							builder.NewTimestampedBuildExecutor(
-								builder.NewStorageFlushingBuildExecutor(
-									buildExecutor,
-									blobUploaderFlusher,
-								),
-								clock.SystemClock,
-								string(workerName),
-							),
-						),
+					buildExecutor = builder.NewFilePoolStatsBuildExecutor(buildExecutor)
+					var cleanup func() error
+					if persistentWorkerSessionPool != nil {
+						persistentExecutor := builder.NewPersistentBuildExecutor(
+							buildExecutor,
+							commandReader,
+							directoryFetcher,
+							resources.BuildDirectoryCreator,
+							persistentWorkerSessionPool,
+							maximumWritableFileUploadDelay,
+							inputRootCharacterDevices,
+							runnerConfiguration.EnvironmentVariables,
+							configuration.ForceUploadTreesAndDirectories,
+						)
+						buildExecutor = persistentExecutor
+						cleanup = func() error {
+							return persistentExecutor.Close(context.Background())
+						}
+					}
+
+					buildExecutor = builder.NewTimestampedBuildExecutor(
+						builder.NewStorageFlushingBuildExecutor(buildExecutor, resources.Flush),
+						clock.SystemClock,
+						string(workerName),
 					)
+					buildExecutor = builder.NewMetricsBuildExecutor(buildExecutor)
 
 					if len(runnerConfiguration.CostsPerSecond) > 0 {
 						buildExecutor = builder.NewCostComputingBuildExecutor(buildExecutor, runnerConfiguration.CostsPerSecond)
@@ -547,11 +611,14 @@ func main() {
 						)
 					}
 
-					buildExecutor = builder.NewTracingBuildExecutor(
-						builder.NewLoggingBuildExecutor(
+					if configuration.LogActionsAndResults {
+						buildExecutor = builder.NewLoggingBuildExecutor(
 							buildExecutor,
 							portalURL,
-						),
+						)
+					}
+					buildExecutor = builder.NewTracingBuildExecutor(
+						buildExecutor,
 						tracerProvider,
 					)
 
@@ -563,18 +630,14 @@ func main() {
 					buildClient := builder.NewBuildClient(
 						schedulerClient,
 						buildExecutor,
-						pool.NewQuotaEnforcingFilePool(
-							filePool,
-							runnerConfiguration.MaximumFilePoolFileCount,
-							runnerConfiguration.MaximumFilePoolSizeBytes,
-						),
+						resources.FilePool,
 						clock.SystemClock,
 						workerID,
 						instanceNamePrefix,
 						runnerConfiguration.Platform,
 						runnerConfiguration.SizeClass,
 					)
-					builder.LaunchWorkerThread(siblingsGroup, buildClient, string(workerName))
+					builder.LaunchWorkerThread(siblingsGroup, buildClient, string(workerName), cleanup)
 				}
 			}
 		}

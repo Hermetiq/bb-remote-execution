@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os/exec"
 	"sort"
 	"strings"
@@ -95,6 +96,10 @@ func NewCachingAppleXcodeSDKRootResolver(base AppleXcodeSDKRootResolver) AppleXc
 
 type appleXcodeResolvingRunner struct {
 	runner_pb.RunnerServer
+	appleXcodeEnvironmentResolver
+}
+
+type appleXcodeEnvironmentResolver struct {
 	developerDirectories map[string]string
 	supportedVersions    string
 	sdkRootResolver      AppleXcodeSDKRootResolver
@@ -114,6 +119,13 @@ type appleXcodeResolvingRunner struct {
 // local execution, Bazel implements similar logic as part of class
 // com.google.devtools.build.lib.exec.local.XcodeLocalEnvProvider.
 func NewAppleXcodeResolvingRunner(base runner_pb.RunnerServer, developerDirectories map[string]string, sdkRootResolver AppleXcodeSDKRootResolver) runner_pb.RunnerServer {
+	return &appleXcodeResolvingRunner{
+		RunnerServer:                  base,
+		appleXcodeEnvironmentResolver: newAppleXcodeEnvironmentResolver(developerDirectories, sdkRootResolver),
+	}
+}
+
+func newAppleXcodeEnvironmentResolver(developerDirectories map[string]string, sdkRootResolver AppleXcodeSDKRootResolver) appleXcodeEnvironmentResolver {
 	// Create a sorted list of all Xcode versions, to display as
 	// part of error messages.
 	supportedVersions := make([]string, 0, len(developerDirectories))
@@ -122,8 +134,7 @@ func NewAppleXcodeResolvingRunner(base runner_pb.RunnerServer, developerDirector
 	}
 	sort.Strings(supportedVersions)
 
-	return &appleXcodeResolvingRunner{
-		RunnerServer:         base,
+	return appleXcodeEnvironmentResolver{
 		developerDirectories: developerDirectories,
 		supportedVersions:    fmt.Sprintf("%v", supportedVersions),
 		sdkRootResolver:      sdkRootResolver,
@@ -131,51 +142,108 @@ func NewAppleXcodeResolvingRunner(base runner_pb.RunnerServer, developerDirector
 }
 
 func (r *appleXcodeResolvingRunner) Run(ctx context.Context, oldRequest *runner_pb.RunRequest) (*runner_pb.RunResponse, error) {
-	// Check whether we need to infer DEVELOPER_DIR from
-	// XCODE_VERSION_OVERRIDE.
-	oldEnvironmentVariables := oldRequest.EnvironmentVariables
-	_, hasDeveloperDir := oldEnvironmentVariables[environmentVariableDeveloperDirectory]
-	xcodeVersionTemplate, hasXcodeVersion := oldEnvironmentVariables[environmentVariableXcodeVersion]
-	if hasDeveloperDir || !hasXcodeVersion {
+	additions, err := r.resolveEnvironment(ctx, func(name string) (string, bool, error) {
+		template, ok := oldRequest.EnvironmentVariables[name]
+		if !ok {
+			return "", false, nil
+		}
+		value, ok := GetPlainString(template)
+		if !ok {
+			return "", true, status.Errorf(codes.InvalidArgument, "Environment variable %#v must not contain directives", name)
+		}
+		return value, true, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(additions) == 0 {
 		return r.RunnerServer.Run(ctx, oldRequest)
 	}
-	xcodeVersion, ok := GetPlainString(xcodeVersionTemplate)
-	if !ok {
-		return nil, status.Errorf(codes.InvalidArgument, "Environment variable %#v must not contain directives", environmentVariableXcodeVersion)
+	newRequest := proto.Clone(oldRequest).(*runner_pb.RunRequest)
+	for name, value := range additions {
+		newRequest.EnvironmentVariables[name] = NewPlainStringTemplate(value)
+	}
+	return r.RunnerServer.Run(ctx, newRequest)
+}
+
+// resolveEnvironment returns the environment variables that need to be
+// added. The provided function returns the value of an existing variable
+// and whether it is set. It only fails if the variable is set, but its value
+// cannot be determined.
+func (resolver *appleXcodeEnvironmentResolver) resolveEnvironment(ctx context.Context, getVariable func(name string) (string, bool, error)) (map[string]string, error) {
+	// Check whether we need to infer DEVELOPER_DIR from
+	// XCODE_VERSION_OVERRIDE.
+	if _, hasDeveloperDir, _ := getVariable(environmentVariableDeveloperDirectory); hasDeveloperDir {
+		return nil, nil
+	}
+	xcodeVersion, hasXcodeVersion, err := getVariable(environmentVariableXcodeVersion)
+	if err != nil {
+		return nil, err
+	}
+	if !hasXcodeVersion {
+		return nil, nil
 	}
 
-	developerDir, ok := r.developerDirectories[xcodeVersion]
+	developerDir, ok := resolver.developerDirectories[xcodeVersion]
 	if !ok {
 		// Bazel 8.3 and later also allow XCODE_VERSION_OVERRIDE
 		// to be set to a DEVELOPER_DIR path. This can be used
 		// to force the use of a specific copy of Xcode.
 		developerDirBuilder, scopeWalker := path.EmptyBuilder.Join(path.NewAbsoluteScopeWalker(path.VoidComponentWalker))
 		if err := path.Resolve(path.UNIXFormat.NewParser(xcodeVersion), scopeWalker); err != nil {
-			return nil, status.Errorf(codes.FailedPrecondition, "Attempted to use Xcode installation with version %#v, while only %s are supported", xcodeVersion, r.supportedVersions)
+			return nil, status.Errorf(codes.FailedPrecondition, "Attempted to use Xcode installation with version %#v, while only %s are supported", xcodeVersion, resolver.supportedVersions)
 		}
 		developerDir = developerDirBuilder.GetUNIXString()
 	}
 
-	var newRequest runner_pb.RunRequest
-	proto.Merge(&newRequest, oldRequest)
-	newEnvironment := newRequest.EnvironmentVariables
-	newEnvironment[environmentVariableDeveloperDirectory] = NewPlainStringTemplate(developerDir)
+	additions := map[string]string{environmentVariableDeveloperDirectory: developerDir}
 
 	// Check whether we need to infer SDKROOT from APPLE_SDK_PLATFORM.
-	_, hasSDKRoot := oldEnvironmentVariables[environmentVariableSDKRoot]
-	sdkPlatformTemplate, hasSDKPlatform := oldEnvironmentVariables[environmentVariableSDKPlatform]
-	if !hasSDKRoot && hasSDKPlatform {
-		sdkPlatform, ok := GetPlainString(sdkPlatformTemplate)
-		if !ok {
-			return nil, status.Errorf(codes.InvalidArgument, "Environment variable %#v must not contain directives", environmentVariableSDKPlatform)
-		}
+	if _, hasSDKRoot, _ := getVariable(environmentVariableSDKRoot); hasSDKRoot {
+		return additions, nil
+	}
+	sdkPlatform, hasSDKPlatform, err := getVariable(environmentVariableSDKPlatform)
+	if err != nil {
+		return nil, err
+	}
+	if hasSDKPlatform {
 		sdkName := strings.ToLower(sdkPlatform)
-		sdkRoot, err := r.sdkRootResolver(ctx, developerDir, sdkName)
+		sdkRoot, err := resolver.sdkRootResolver(ctx, developerDir, sdkName)
 		if err != nil {
 			return nil, util.StatusWrapf(err, "Cannot resolve root for SDK %#v in Xcode developer directory %#v", sdkName, developerDir)
 		}
-		newEnvironment[environmentVariableSDKRoot] = NewPlainStringTemplate(sdkRoot)
+		additions[environmentVariableSDKRoot] = sdkRoot
 	}
+	return additions, nil
+}
 
-	return r.RunnerServer.Run(ctx, &newRequest)
+type appleXcodeResolvingPersistentRunner struct {
+	runner_pb.PersistentRunnerServer
+	appleXcodeEnvironmentResolver
+}
+
+// NewAppleXcodeResolvingPersistentRunner resolves Xcode environment
+// variables before starting a persistent compiler, using the same rules
+// as ordinary execution. Session requests retain the resolved environment.
+func NewAppleXcodeResolvingPersistentRunner(base runner_pb.PersistentRunnerServer, developerDirectories map[string]string, sdkRootResolver AppleXcodeSDKRootResolver) runner_pb.PersistentRunnerServer {
+	return &appleXcodeResolvingPersistentRunner{
+		PersistentRunnerServer:        base,
+		appleXcodeEnvironmentResolver: newAppleXcodeEnvironmentResolver(developerDirectories, sdkRootResolver),
+	}
+}
+
+func (server *appleXcodeResolvingPersistentRunner) CreateSession(ctx context.Context, request *runner_pb.CreateSessionRequest) (*runner_pb.CreateSessionResponse, error) {
+	additions, err := server.resolveEnvironment(ctx, func(name string) (string, bool, error) {
+		value, ok := request.EnvironmentVariables[name]
+		return value, ok, nil
+	})
+	if err != nil {
+		return nil, confirmedSessionCreationFailure(err)
+	}
+	if len(additions) == 0 {
+		return server.PersistentRunnerServer.CreateSession(ctx, request)
+	}
+	resolved := proto.Clone(request).(*runner_pb.CreateSessionRequest)
+	maps.Copy(resolved.EnvironmentVariables, additions)
+	return server.PersistentRunnerServer.CreateSession(ctx, resolved)
 }

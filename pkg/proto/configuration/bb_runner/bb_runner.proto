@@ -5,6 +5,7 @@ package buildbarn.configuration.bb_runner;
 import "github.com/buildbarn/bb-remote-execution/pkg/proto/configuration/credentials/credentials.proto";
 import "github.com/buildbarn/bb-storage/pkg/proto/configuration/global/global.proto";
 import "github.com/buildbarn/bb-storage/pkg/proto/configuration/grpc/grpc.proto";
+import "google/protobuf/duration.proto";
 
 option go_package = "github.com/buildbarn/bb-remote-execution/pkg/proto/configuration/bb_runner";
 
@@ -135,4 +136,26 @@ message ApplicationConfiguration {
   // https://github.com/bazelbuild/bazel/blob/master/src/main/java/com/google/devtools/build/lib/exec/local/XcodeLocalEnvProvider.java
   // https://www.smileykeith.com/2021/03/08/locking-xcode-in-bazel/
   map<string, string> apple_xcode_developer_directories = 14;
+
+  // Enable the PersistentRunner service. Omit this message to disable
+  // persistent workers. When present, its response size limit is required.
+  PersistentWorkersConfiguration persistent_workers = 15;
+}
+
+message PersistentWorkersConfiguration {
+  // Maximum serialized WorkResponse payload size, excluding the length prefix.
+  // Must be explicitly set to a positive value that fits in a Go int on the
+  // runner's architecture. Omitted or zero values cause startup to fail;
+  // there is no default limit.
+  uint64 maximum_work_response_size_bytes = 1;
+
+  // Amount of time a session may remain unused without being renewed by
+  // bb_worker before its process is killed. bb_worker renews its sessions
+  // automatically, so this only affects sessions whose bb_worker crashed or
+  // was killed.
+  //
+  // If not set, such processes keep running until bb_runner is restarted.
+  //
+  // Recommended value: 60s
+  google.protobuf.Duration session_lease_duration = 2;
 }
