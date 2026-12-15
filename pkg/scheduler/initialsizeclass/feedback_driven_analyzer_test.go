@@ -356,4 +356,272 @@ func TestFeedbackDrivenAnalyzer(t *testing.T) {
 	})
 
 	// TODO: Are there more test cases we want to cover?
+
+	t.Run("LargestSizeClassForegroundStrategy", func(t *testing.T) {
+		handle := mock.NewMockPreviousExecutionStatsHandle(ctrl)
+		store.EXPECT().Get(ctx, exampleReducedActionDigest).Return(handle, nil)
+
+		selector, err := analyzer.Analyze(ctx, exampleDigestFunction, exampleAction)
+		require.NoError(t, err)
+
+		stats := iscc.PreviousExecutionStats{
+			SizeClasses: map[uint32]*iscc.PerSizeClassStats{
+				8: {
+					PreviousExecutions: []*iscc.PreviousExecution{
+						{Outcome: &iscc.PreviousExecution_TimedOut{TimedOut: &durationpb.Duration{Seconds: 60}}},
+					},
+				},
+			},
+		}
+		handle.EXPECT().GetMutableProto().Return(&stats).AnyTimes()
+		strategyCalculator.EXPECT().GetStrategies(gomock.Not(gomock.Nil()), []uint32{1, 2, 4, 8}, 30*time.Minute).
+			Return([]initialsizeclass.Strategy{
+				{},
+				{},
+				{},
+				{
+					Probability:                1.0,
+					ForegroundExecutionTimeout: 15 * time.Minute,
+				},
+			})
+		randomNumberGenerator.EXPECT().Float64().Return(0.5)
+
+		sizeClassIndex, expectedDuration, timeout, learner := selector.Select([]uint32{1, 2, 4, 8})
+		require.Equal(t, 3, sizeClassIndex)
+		require.Equal(t, 30*time.Minute, expectedDuration)
+		require.Equal(t, 30*time.Minute, timeout)
+
+		clock.EXPECT().Now().Return(time.Unix(1620242374, 0))
+		handle.EXPECT().Release(true)
+
+		expectedDuration2, timeout2, learner2 := learner.Failed(true)
+		require.Equal(t, time.Duration(0), expectedDuration2)
+		require.Equal(t, time.Duration(0), timeout2)
+		require.Nil(t, learner2)
+		testutil.RequireEqualProto(t, &iscc.PreviousExecutionStats{
+			SizeClasses: map[uint32]*iscc.PerSizeClassStats{
+				8: {
+					PreviousExecutions: []*iscc.PreviousExecution{
+						{Outcome: &iscc.PreviousExecution_TimedOut{TimedOut: &durationpb.Duration{Seconds: 60}}},
+					},
+				},
+			},
+			LastSeenFailure: &timestamppb.Timestamp{Seconds: 1620242374},
+		}, &stats)
+	})
+
+	t.Run("LargestSizeClassForegroundStrategySucceeded", func(t *testing.T) {
+		handle := mock.NewMockPreviousExecutionStatsHandle(ctrl)
+		store.EXPECT().Get(ctx, exampleReducedActionDigest).Return(handle, nil)
+
+		selector, err := analyzer.Analyze(ctx, exampleDigestFunction, exampleAction)
+		require.NoError(t, err)
+
+		stats := iscc.PreviousExecutionStats{
+			SizeClasses: map[uint32]*iscc.PerSizeClassStats{
+				8: {
+					PreviousExecutions: []*iscc.PreviousExecution{
+						{Outcome: &iscc.PreviousExecution_TimedOut{TimedOut: &durationpb.Duration{Seconds: 60}}},
+					},
+				},
+			},
+		}
+		handle.EXPECT().GetMutableProto().Return(&stats).AnyTimes()
+		strategyCalculator.EXPECT().GetStrategies(gomock.Not(gomock.Nil()), []uint32{1, 2, 4, 8}, 30*time.Minute).
+			Return([]initialsizeclass.Strategy{
+				{},
+				{},
+				{},
+				{
+					Probability:                1.0,
+					ForegroundExecutionTimeout: 15 * time.Minute,
+				},
+			})
+		randomNumberGenerator.EXPECT().Float64().Return(0.5)
+
+		sizeClassIndex, expectedDuration, timeout, learner := selector.Select([]uint32{1, 2, 4, 8})
+		require.Equal(t, 3, sizeClassIndex)
+		require.Equal(t, 30*time.Minute, expectedDuration)
+		require.Equal(t, 30*time.Minute, timeout)
+
+		handle.EXPECT().Release(true)
+
+		_, _, _, learner2 := learner.Succeeded(12*time.Second, []uint32{1, 2, 4, 8})
+		require.Nil(t, learner2)
+		testutil.RequireEqualProto(t, &iscc.PreviousExecutionStats{
+			SizeClasses: map[uint32]*iscc.PerSizeClassStats{
+				8: {
+					PreviousExecutions: []*iscc.PreviousExecution{
+						{Outcome: &iscc.PreviousExecution_TimedOut{TimedOut: &durationpb.Duration{Seconds: 60}}},
+						{Outcome: &iscc.PreviousExecution_Succeeded{Succeeded: &durationpb.Duration{Seconds: 12}}},
+					},
+				},
+			},
+		}, &stats)
+	})
+}
+
+func TestFeedbackDrivenAnalyzerPageRankLargestSizeClassForeground(t *testing.T) {
+	ctrl, ctx := gomock.WithContext(context.Background(), t)
+
+	store := mock.NewMockPreviousExecutionStatsStore(ctrl)
+	randomNumberGenerator := mock.NewMockSingleThreadedGenerator(ctrl)
+	clock := mock.NewMockClock(ctrl)
+	actionTimeoutExtractor := initialsizeclass.NewActionTimeoutExtractor(
+		30*time.Minute,
+		60*time.Minute,
+	)
+	strategyCalculator := initialsizeclass.NewPageRankStrategyCalculator(5*time.Second, 0.5, 1.5, 0.001)
+	analyzer := initialsizeclass.NewFeedbackDrivenAnalyzer(
+		store,
+		randomNumberGenerator,
+		clock,
+		actionTimeoutExtractor,
+		/* failureCacheDuration = */ 24*time.Hour,
+		strategyCalculator,
+		/* historySize = */ 5,
+	)
+
+	exampleDigestFunction := digest.MustNewFunction("hello", remoteexecution.DigestFunction_MD5)
+	exampleAction := &remoteexecution.Action{
+		CommandDigest: &remoteexecution.Digest{
+			Hash:      "bf4d2b56ee892c3fc862cdb863a6c2f4",
+			SizeBytes: 720,
+		},
+		InputRootDigest: &remoteexecution.Digest{
+			Hash:      "9a0be105e682022830da33578b909521",
+			SizeBytes: 951,
+		},
+	}
+	exampleReducedActionDigest := digest.MustNewDigest("hello", remoteexecution.DigestFunction_MD5, "5057a5db1b97ee73b2466f60e781d607", 39)
+
+	t.Run("Failed", func(t *testing.T) {
+		handle := mock.NewMockPreviousExecutionStatsHandle(ctrl)
+		store.EXPECT().Get(ctx, exampleReducedActionDigest).Return(handle, nil)
+
+		selector, err := analyzer.Analyze(ctx, exampleDigestFunction, exampleAction)
+		require.NoError(t, err)
+
+		stats := iscc.PreviousExecutionStats{
+			SizeClasses: map[uint32]*iscc.PerSizeClassStats{
+				1: {
+					PreviousExecutions: []*iscc.PreviousExecution{
+						{Outcome: &iscc.PreviousExecution_Succeeded{Succeeded: &durationpb.Duration{Seconds: 1}}},
+					},
+				},
+				2: {
+					PreviousExecutions: []*iscc.PreviousExecution{
+						{Outcome: &iscc.PreviousExecution_Succeeded{Succeeded: &durationpb.Duration{Seconds: 1}}},
+					},
+				},
+				4: {
+					PreviousExecutions: []*iscc.PreviousExecution{
+						{Outcome: &iscc.PreviousExecution_Succeeded{Succeeded: &durationpb.Duration{Seconds: 1}}},
+					},
+				},
+				8: {},
+			},
+		}
+		handle.EXPECT().GetMutableProto().Return(&stats).AnyTimes()
+		randomNumberGenerator.EXPECT().Float64().Return(0.5)
+
+		sizeClassIndex, expectedDuration, timeout, learner := selector.Select([]uint32{1, 2, 4, 8})
+		require.Equal(t, 3, sizeClassIndex)
+		require.Equal(t, 30*time.Minute, expectedDuration)
+		require.Equal(t, 30*time.Minute, timeout)
+
+		clock.EXPECT().Now().Return(time.Unix(1620242374, 0))
+		handle.EXPECT().Release(true)
+
+		expectedDuration2, timeout2, learner2 := learner.Failed(true)
+		require.Equal(t, time.Duration(0), expectedDuration2)
+		require.Equal(t, time.Duration(0), timeout2)
+		require.Nil(t, learner2)
+		testutil.RequireEqualProto(t, &iscc.PreviousExecutionStats{
+			SizeClasses: map[uint32]*iscc.PerSizeClassStats{
+				1: {
+					PreviousExecutions: []*iscc.PreviousExecution{
+						{Outcome: &iscc.PreviousExecution_Succeeded{Succeeded: &durationpb.Duration{Seconds: 1}}},
+					},
+				},
+				2: {
+					PreviousExecutions: []*iscc.PreviousExecution{
+						{Outcome: &iscc.PreviousExecution_Succeeded{Succeeded: &durationpb.Duration{Seconds: 1}}},
+					},
+				},
+				4: {
+					PreviousExecutions: []*iscc.PreviousExecution{
+						{Outcome: &iscc.PreviousExecution_Succeeded{Succeeded: &durationpb.Duration{Seconds: 1}}},
+					},
+				},
+				8: {},
+			},
+			LastSeenFailure: &timestamppb.Timestamp{Seconds: 1620242374},
+		}, &stats)
+	})
+
+	t.Run("Succeeded", func(t *testing.T) {
+		handle := mock.NewMockPreviousExecutionStatsHandle(ctrl)
+		store.EXPECT().Get(ctx, exampleReducedActionDigest).Return(handle, nil)
+
+		selector, err := analyzer.Analyze(ctx, exampleDigestFunction, exampleAction)
+		require.NoError(t, err)
+
+		stats := iscc.PreviousExecutionStats{
+			SizeClasses: map[uint32]*iscc.PerSizeClassStats{
+				1: {
+					PreviousExecutions: []*iscc.PreviousExecution{
+						{Outcome: &iscc.PreviousExecution_Succeeded{Succeeded: &durationpb.Duration{Seconds: 1}}},
+					},
+				},
+				2: {
+					PreviousExecutions: []*iscc.PreviousExecution{
+						{Outcome: &iscc.PreviousExecution_Succeeded{Succeeded: &durationpb.Duration{Seconds: 1}}},
+					},
+				},
+				4: {
+					PreviousExecutions: []*iscc.PreviousExecution{
+						{Outcome: &iscc.PreviousExecution_Succeeded{Succeeded: &durationpb.Duration{Seconds: 1}}},
+					},
+				},
+				8: {},
+			},
+		}
+		handle.EXPECT().GetMutableProto().Return(&stats).AnyTimes()
+		randomNumberGenerator.EXPECT().Float64().Return(0.5)
+
+		sizeClassIndex, expectedDuration, timeout, learner := selector.Select([]uint32{1, 2, 4, 8})
+		require.Equal(t, 3, sizeClassIndex)
+		require.Equal(t, 30*time.Minute, expectedDuration)
+		require.Equal(t, 30*time.Minute, timeout)
+
+		handle.EXPECT().Release(true)
+
+		_, _, _, learner2 := learner.Succeeded(12*time.Second, []uint32{1, 2, 4, 8})
+		require.Nil(t, learner2)
+		testutil.RequireEqualProto(t, &iscc.PreviousExecutionStats{
+			SizeClasses: map[uint32]*iscc.PerSizeClassStats{
+				1: {
+					PreviousExecutions: []*iscc.PreviousExecution{
+						{Outcome: &iscc.PreviousExecution_Succeeded{Succeeded: &durationpb.Duration{Seconds: 1}}},
+					},
+				},
+				2: {
+					PreviousExecutions: []*iscc.PreviousExecution{
+						{Outcome: &iscc.PreviousExecution_Succeeded{Succeeded: &durationpb.Duration{Seconds: 1}}},
+					},
+				},
+				4: {
+					PreviousExecutions: []*iscc.PreviousExecution{
+						{Outcome: &iscc.PreviousExecution_Succeeded{Succeeded: &durationpb.Duration{Seconds: 1}}},
+					},
+				},
+				8: {
+					PreviousExecutions: []*iscc.PreviousExecution{
+						{Outcome: &iscc.PreviousExecution_Succeeded{Succeeded: &durationpb.Duration{Seconds: 12}}},
+					},
+				},
+			},
+		}, &stats)
+	})
 }
