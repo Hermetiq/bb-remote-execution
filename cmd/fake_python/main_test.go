@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -123,6 +124,16 @@ func writeExecutable(t *testing.T, dir, relPath, contents string) {
 	require.NoError(t, os.WriteFile(full, []byte(contents), 0o755))
 }
 
+// skipWithoutExecuteBit skips tests that depend on files being marked
+// executable. Windows has no such permission bit. fake_python can't be
+// used there in the first place, as it depends on execve().
+func skipWithoutExecuteBit(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not have an execute permission bit")
+	}
+}
+
 func TestSelectPythonBinary(t *testing.T) {
 	t.Run("OnlyPythonBinary", func(t *testing.T) {
 		got := selectPythonBinary(t.TempDir(), "tools/python3", "")
@@ -143,6 +154,7 @@ func TestSelectPythonBinary(t *testing.T) {
 	// regular file inside runfiles. It must be preferred so that
 	// fake_python keeps behaving as before for stubs that work today.
 	t.Run("BothPythonBinaryExecutableFile", func(t *testing.T) {
+		skipWithoutExecuteBit(t)
 		dir := t.TempDir()
 		writeExecutable(t, dir, "tools/python3", "#!/bin/sh\necho ok\n")
 		got := selectPythonBinary(dir, "tools/python3", "real/python3")
@@ -153,6 +165,7 @@ func TestSelectPythonBinary(t *testing.T) {
 	// into the runfiles tree, the way rules_python sets it up when
 	// venvs_use_declare_symlink is enabled.
 	t.Run("BothPythonBinaryExecutableSymlink", func(t *testing.T) {
+		skipWithoutExecuteBit(t)
 		dir := t.TempDir()
 		writeExecutable(t, dir, "real/python3", "#!/bin/sh\necho ok\n")
 		require.NoError(t, os.Symlink("real/python3", filepath.Join(dir, "venv_python3")))
@@ -197,6 +210,7 @@ func TestSelectPythonBinary(t *testing.T) {
 	// chosen design: the decision is based on the file's permission
 	// bits, not on parsing the marker content.
 	t.Run("BothPythonBinaryExecutableMarkerKept", func(t *testing.T) {
+		skipWithoutExecuteBit(t)
 		dir := t.TempDir()
 		marker := filepath.Join(dir, "venv/bin/python3")
 		require.NoError(t, os.MkdirAll(filepath.Dir(marker), 0o755))
