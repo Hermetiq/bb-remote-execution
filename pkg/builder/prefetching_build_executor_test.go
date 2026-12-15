@@ -508,6 +508,81 @@ func TestPrefetchingBuildExecutor(t *testing.T) {
 		)
 	})
 
+	t.Run("ContentAddressableStorageMissingChunkMapping", func(t *testing.T) {
+		// For a file that is made up of multiple chunks, a missing
+		// chunk mapping must also be reported as a
+		// FAILED_PRECONDITION error that refers to the file rather
+		// than escaping as a raw NOT_FOUND error.
+		baseBuildExecutor.EXPECT().Execute(
+			gomock.Any(),
+			filePool,
+			gomock.Any(),
+			digestFunction,
+			testutil.EqProto(t, exampleRequest),
+			executionStateUpdates,
+		).DoAndReturn(func(ctx context.Context, filePool pool.FilePool, monitor access.UnreadDirectoryMonitor, digestFunction digest.Function, request *remoteworker.DesiredState_Executing, executionStateUpdates chan<- *remoteworker.CurrentState_Executing) *remoteexecution.ExecuteResponse {
+			<-ctx.Done()
+			require.Equal(t, context.Canceled, ctx.Err())
+			return &remoteexecution.ExecuteResponse{
+				Result: &remoteexecution.ActionResult{
+					ExecutionMetadata: &remoteexecution.ExecutedActionMetadata{},
+				},
+				Status: status.New(codes.Canceled, "Execution cancelled").Proto(),
+			}
+		})
+		fileSystemAccessCache.EXPECT().Get(gomock.Any(), exampleReducedActionDigest).
+			Return(&fsac.FileSystemAccessProfile{
+				BloomFilter:              []byte{0xff},
+				BloomFilterHashFunctions: 1,
+			}, nil)
+		fileDigest := digest.MustNewDigest("hello", remoteexecution.DigestFunction_MD5, "c1df2b2b8aa945f29de62076a8f1e2d9", 143)
+		directoryFetcher.EXPECT().GetDirectory(gomock.Any(), digest.MustNewDigest("hello", remoteexecution.DigestFunction_MD5, "095afbd64b6358665546558583c64d38", 456)).
+			Return(&remoteexecution.Directory{
+				Files: []*remoteexecution.FileNode{
+					{
+						Name:   "hello.txt",
+						Digest: fileDigest.GetProto(),
+					},
+				},
+			}, nil)
+		chunkMappingFetcher.EXPECT().FetchChunkMapping(gomock.Any(), fileDigest).
+			Return(chunk.Mapping{}, status.Error(codes.NotFound, "Chunk mapping not found"))
+
+		wantStatus, err := status.New(codes.FailedPrecondition, "Failed to prefetch file \"hello.txt\": Failed to fetch chunk mapping for file 3-c1df2b2b8aa945f29de62076a8f1e2d9-143-hello: Chunk mapping not found").WithDetails(
+			&errdetails.PreconditionFailure{
+				Violations: []*errdetails.PreconditionFailure_Violation{
+					{
+						Type: "MISSING",
+						Subject: digest.NewInstanceNamePatcher(fileDigest.GetInstanceName(), digest.EmptyInstanceName).
+							PatchDigest(fileDigest).
+							GetByteStreamReadPath(remoteexecution.Compressor_IDENTITY),
+					},
+				},
+			},
+		)
+		require.NoError(t, err)
+
+		testutil.RequireEqualProto(
+			t,
+			&remoteexecution.ExecuteResponse{
+				Result: &remoteexecution.ActionResult{
+					ExecutionMetadata: &remoteexecution.ExecutedActionMetadata{
+						AuxiliaryMetadata: []*anypb.Any{defaultInputRootResourceUsage},
+					},
+				},
+				Status: wantStatus.Proto(),
+			},
+			buildExecutor.Execute(
+				ctx,
+				filePool,
+				baseMonitor,
+				digestFunction,
+				exampleRequest,
+				executionStateUpdates,
+			),
+		)
+	})
+
 	t.Run("FSACPutError", func(t *testing.T) {
 		// If the Bloom filter stored in the profile does not
 		// match with the paths accessed during execution, we
