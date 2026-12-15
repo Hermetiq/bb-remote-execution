@@ -101,10 +101,12 @@ func (s *feedbackDrivenSelector) Select(sizeClasses []uint32) (int, time.Duratio
 	if lastSeenFailure := stats.LastSeenFailure; lastSeenFailure.CheckValid() != nil || lastSeenFailure.AsTime().Before(a.clock.Now().Add(-a.failureCacheDuration)) {
 		strategies := a.strategyCalculator.GetStrategies(perSizeClassStatsMap, sizeClasses, s.originalTimeout)
 
-		// Randomly pick a size class according to the probabilities
-		// that we computed above.
+		// Randomly pick a smaller size class according to the
+		// probabilities that we computed above. Any remaining
+		// probability (including any entry at or beyond the largest
+		// size class) falls through to the largest size class below.
 		r := a.randomNumberGenerator.Float64()
-		for i, strategy := range strategies {
+		for i, strategy := range strategies[:min(len(strategies), len(sizeClasses)-1)] {
 			if r < strategy.Probability {
 				smallerSizeClass := sizeClasses[i]
 				if strategy.RunInBackground {
@@ -126,20 +128,6 @@ func (s *feedbackDrivenSelector) Select(sizeClasses []uint32) (int, time.Duratio
 							largestSizeClass: largestSizeClass,
 							largestTimeout:   s.originalTimeout,
 							smallerSizeClass: smallerSizeClass,
-						}
-				}
-				if i == len(sizeClasses)-1 {
-					return len(sizeClasses) - 1,
-						getExpectedExecutionDuration(perSizeClassStatsMap, largestSizeClass, s.originalTimeout),
-						s.originalTimeout,
-						&largestLearner{
-							cleanLearner: cleanLearner{
-								baseLearner: baseLearner{
-									analyzer: s.analyzer,
-									handle:   s.handle,
-								},
-							},
-							largestSizeClass: largestSizeClass,
 						}
 				}
 				// The action doesn't seem prone to

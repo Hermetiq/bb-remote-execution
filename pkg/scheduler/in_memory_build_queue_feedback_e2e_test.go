@@ -138,29 +138,10 @@ func TestInMemoryBuildQueueFeedbackDrivenLargestClassNoRetry(t *testing.T) {
 		/* sizeClasses = */ []uint32{1, 8},
 	))
 
-	// Seed the ISCC so that the largest class (8) has no successful
-	// outcomes and all smaller classes (1) have samples. This triggers
-	// the pageRankStrategyCalculator's n-strategy early return (last
-	// strategy = foreground on largest class, Probability 1.0).
-	//
-	// We inject the seed by performing a first Execute that writes a
-	// Succeeded sample under class 1. But to keep the test focused,
-	// we instead seed the ISCC directly through the store.
-	//
-	// The reduced action digest for our test action is computed by
-	// blobstore.GetReducedActionDigest. Rather than duplicating that
-	// logic, we let the first Execute call create the entry and then
-	// pre-seed isccStore after we know the key. However, the key
-	// depends on the action digest and instance name.
-	//
-	// Simpler approach: use the action digest hash to predict the
-	// reduced digest. The test action has no platform properties that
-	// matter for reduction. Let's compute it.
 	digestFunction := digest.MustNewFunction("main", remoteexecution.DigestFunction_SHA1)
 	actionDigest := digest.MustNewDigest("main", remoteexecution.DigestFunction_SHA1,
 		"da39a3ee5e6b4b0d3255bfef95601890afd80709", 123)
 
-	// The action that actionReader will return.
 	action := &remoteexecution.Action{
 		CommandDigest: &remoteexecution.Digest{
 			Hash:      "61c585c297d00409bd477b6b80759c94ec545ab4",
@@ -172,19 +153,9 @@ func TestInMemoryBuildQueueFeedbackDrivenLargestClassNoRetry(t *testing.T) {
 		actionDigest,
 	).Return(action, nil).AnyTimes()
 
-	// Seed the ISCC entry for this action so that size class 1 has a
-	// Succeeded sample and size class 8 has none. The
-	// pageRankStrategyCalculator will then return n=2 strategies with
-	// the last being {Probability: 1.0, ForegroundExecutionTimeout:
-	// originalTimeout} targeting the largest class.
-	//
-	// We need the reduced action digest. GetReducedActionDigest
-	// strips platform properties and keeps instance name + digest
-	// function. For a simple action with CommandDigest + InputRootDigest,
-	// the reduced action is the same action message. The key in the
-	// store is reducedActionDigest.GetKey().
-	//
-	// Let's compute it the same way the analyzer does.
+	// Seed the ISCC entry so that size class 1 has a Succeeded sample
+	// and size class 8 has none, triggering the calculator's n-strategy
+	// early return targeting the largest class.
 	reducedAction, err := bb_blobstore.GetReducedActionDigest(digestFunction, action)
 	require.NoError(t, err)
 	reducedKey := reducedAction.GetKey(digest.KeyWithoutInstance)
