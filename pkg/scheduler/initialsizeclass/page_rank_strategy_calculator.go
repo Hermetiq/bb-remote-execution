@@ -23,6 +23,8 @@ var (
 	)
 )
 
+const maxPowerIterations = 1000
+
 type pageRankStrategyCalculator struct {
 	minimumExecutionTimeout                 time.Duration
 	acceptableExecutionTimeIncreaseExponent float64
@@ -269,7 +271,7 @@ func (sc *pageRankStrategyCalculator) GetStrategies(perSizeClassStatsMap map[uin
 	// below a certain minimum.
 	newProbabilities := make([]float64, n)
 	convergenceIterations := 0
-	for {
+	for convergenceIterations < maxPowerIterations {
 		for i := 0; i < n; i++ {
 			newProbabilities[i] = 0
 		}
