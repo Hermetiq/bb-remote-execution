@@ -1,12 +1,23 @@
 #!/usr/bin/env bash
-# Builds the bb-scheduler image from this commit and pushes it to Hermetiq's
-# private Artifact Registry repository (//hermetiq:bb_scheduler_container_push).
+# Usage: publish-image.sh <bb-scheduler|bb-worker>
+#
+# Builds an image from this commit and pushes it to Hermetiq's private
+# Artifact Registry repository (//hermetiq:bb_*_container_push).
 # Runs on merges to main as bk-bb-remote-execution, whose credentials the
 # gcp-workload-identity-federation plugin provides.
 set -euo pipefail
 
+component="${1:-}"
+case "${component}" in
+  bb-scheduler | bb-worker) ;;
+  *)
+    echo "usage: $0 <bb-scheduler|bb-worker>" >&2
+    exit 2
+    ;;
+esac
+
 REGISTRY_HOST="us-central1-docker.pkg.dev"
-REPOSITORY="${REGISTRY_HOST}/hermetiq-cloud/cloud/bb-scheduler"
+REPOSITORY="${REGISTRY_HOST}/hermetiq-cloud/cloud/${component}"
 BOOTSTRAP_IMAGE="${BOOTSTRAP_IMAGE:-google/cloud-sdk:slim}"
 
 # The tag that tools/workspace-status.sh stamps into the push target.
@@ -34,7 +45,7 @@ printf '%s' "${token}" | DOCKER_CONFIG="${registry_config}" \
 
 echo "+++ :bazel: push ${image}"
 REGISTRY_DOCKER_CONFIG="${registry_config}" bash .buildkite/scripts/bazel.sh \
-  run --stamp //hermetiq:bb_scheduler_container_push
+  run --stamp "//hermetiq:${component//-/_}_container_push"
 
 echo "--- :mag: verify ${image}"
 # Fails if the stamped tag differs from the one computed above.
@@ -46,9 +57,9 @@ if [[ ! "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
 fi
 
 echo "+++ :white_check_mark: pushed ${image}@${digest}"
-buildkite-agent annotate --style success --context bb-scheduler-image \
-  "### :package: bb-scheduler \`${tag}\`
+buildkite-agent annotate --style success --context "${component}-image" \
+  "### :package: ${component} \`${tag}\`
 - \`${image}\`
 - \`${digest}\`
 
-Use it from the buildbarn chart with \`images.scheduler.repository: ${REPOSITORY}\`, \`images.scheduler.tag: ${tag}\` and \`images.scheduler.digest: ${digest}\`." || true
+Use this repository, tag and digest for ${component} in the buildbarn chart's values." || true
