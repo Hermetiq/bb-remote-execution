@@ -67,14 +67,25 @@ func (ofp *openedNodesPool) nodeForLeafHandle(handle uintptr) (virtual.Leaf, err
 	return leaf, nil
 }
 
-func (ofp *openedNodesPool) trackedNodeForHandle(handle uintptr) (*openedNode, error) {
+func (ofp *openedNodesPool) trackedNodeForHandle(handle uintptr) (openedNode, error) {
 	ofp.nodeLock.Lock()
 	defer ofp.nodeLock.Unlock()
 	node, ok := ofp.handles[handle]
 	if !ok {
-		return nil, windows.STATUS_INVALID_HANDLE
+		return openedNode{}, windows.STATUS_INVALID_HANDLE
 	}
-	return node, nil
+	return *node, nil
+}
+
+func (ofp *openedNodesPool) updateLocationAfterRename(node virtual.DirectoryChild, oldParent virtual.Directory, oldName path.Component, newParent virtual.Directory, newName path.Component) {
+	ofp.nodeLock.Lock()
+	defer ofp.nodeLock.Unlock()
+	for _, opened := range ofp.handles {
+		if opened.node == node && opened.parent == oldParent && opened.name == oldName {
+			opened.parent = newParent
+			opened.name = newName
+		}
+	}
 }
 
 func (ofp *openedNodesPool) createHandle(parent virtual.Directory, name path.Component, node virtual.DirectoryChild, shareMask virtual.ShareMask) uintptr {
