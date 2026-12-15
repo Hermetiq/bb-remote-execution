@@ -32,7 +32,7 @@ func TestPrefetchingBuildExecutor(t *testing.T) {
 	ctrl, ctx := gomock.WithContext(context.Background(), t)
 
 	baseBuildExecutor := mock.NewMockBuildExecutor(ctrl)
-	chunkBytesReader := mock.NewMockReader[[]byte](ctrl)
+	chunkStorage := mock.NewMockBlobAccess[*chunk.Chunk](ctrl)
 	chunkMappingFetcher := mock.NewMockMappingFetcher(ctrl)
 	cdcParametersFetcher := mock.NewMockCDCParametersFetcher(ctrl)
 	directoryFetcher := mock.NewMockDirectoryFetcher(ctrl)
@@ -41,10 +41,10 @@ func TestPrefetchingBuildExecutor(t *testing.T) {
 	buildExecutor := builder.NewPrefetchingBuildExecutor(
 		baseBuildExecutor,
 		cas.ReadInfo{
-			ChunkBytesReader:     chunkBytesReader,
 			ChunkMappingFetcher:  chunkMappingFetcher,
 			CDCParametersFetcher: cdcParametersFetcher,
 		},
+		chunkStorage,
 		directoryFetcher,
 		fileReadSemaphore,
 		fileSystemAccessCache,
@@ -58,6 +58,13 @@ func TestPrefetchingBuildExecutor(t *testing.T) {
 	baseMonitor := mock.NewMockUnreadDirectoryMonitor(ctrl)
 	digestFunction := digest.MustNewFunction("hello", remoteexecution.DigestFunction_MD5)
 	executionStateUpdates := make(chan<- *remoteworker.CurrentState_Executing)
+
+	// Use the minimum chunk size, so that tests can distinguish
+	// single-chunk and multi-chunk files using small blobs.
+	cdcParametersFetcher.EXPECT().
+		FetchCDCParameters(gomock.Any(), gomock.Any()).
+		Return(&remoteexecution.RepMaxCdcParams{MinChunkSizeBytes: 64, HorizonSizeBytes: 128}, nil).
+		AnyTimes()
 
 	defaultInputRootResourceUsage, err := anypb.New(&resourceusage.InputRootResourceUsage{
 		DirectoriesResolved: 1,
@@ -313,18 +320,14 @@ func TestPrefetchingBuildExecutor(t *testing.T) {
 					{
 						Name: "hello.txt",
 						Digest: &remoteexecution.Digest{
-							Hash:      "3ffe1ce0624ece24e5d9b31c2342a6d4",
-							SizeBytes: 200,
+							Hash:      "8b1a9953c4611296a827abf8c47804d7",
+							SizeBytes: 5,
 						},
 					},
 				},
 			}, nil)
-		cdcParametersFetcher.EXPECT().
-			FetchCDCParameters(gomock.Any(), gomock.Any()).
-			Return(&remoteexecution.RepMaxCdcParams{MinChunkSizeBytes: 256 << 10, HorizonSizeBytes: 8 * 256 << 10}, nil).
-			AnyTimes()
-		chunkBytesReader.EXPECT().Read(gomock.Any(), digest.MustNewDigest("hello", remoteexecution.DigestFunction_MD5, "3ffe1ce0624ece24e5d9b31c2342a6d4", 200)).
-			Return(nil, status.Error(codes.Internal, "Storage offline"))
+		chunkStorage.EXPECT().Prefetch(gomock.Any(), digest.MustNewDigest("hello", remoteexecution.DigestFunction_MD5, "8b1a9953c4611296a827abf8c47804d7", 5).ToSingletonSet()).
+			Return(status.Error(codes.Internal, "Storage offline"))
 
 		testutil.RequireEqualProto(
 			t,
@@ -347,14 +350,11 @@ func TestPrefetchingBuildExecutor(t *testing.T) {
 		)
 	})
 
-	t.Run("ContentAddressableStorageMissingSingleChunkFile", func(t *testing.T) {
-		// A single-chunk file whose blob is missing from the
-		// Content Addressable Storage (CAS) must be reported as a
-		// FAILED_PRECONDITION, carrying a PreconditionFailure that
-		// names the file's digest, so the client can re-upload it.
-		// This matches the behavior described in
-		// pkg/cas/failed_precondition.go and the sibling file
-		// fetcher (pkg/cas/cas_file_fetcher.go).
+	t.Run("ContentAddressableStorageMissing", func(t *testing.T) {
+		// If a file turns out to be missing from the CAS while
+		// prefetching, it should be reported as a
+		// FAILED_PRECONDITION error that refers to the file, not to
+		// one of its chunks.
 		baseBuildExecutor.EXPECT().Execute(
 			gomock.Any(),
 			filePool,
@@ -377,37 +377,33 @@ func TestPrefetchingBuildExecutor(t *testing.T) {
 				BloomFilter:              []byte{0xff},
 				BloomFilterHashFunctions: 1,
 			}, nil)
+		fileDigest := digest.MustNewDigest("hello", remoteexecution.DigestFunction_MD5, "8b1a9953c4611296a827abf8c47804d7", 5)
 		directoryFetcher.EXPECT().GetDirectory(gomock.Any(), digest.MustNewDigest("hello", remoteexecution.DigestFunction_MD5, "095afbd64b6358665546558583c64d38", 456)).
 			Return(&remoteexecution.Directory{
 				Files: []*remoteexecution.FileNode{
 					{
-						Name: "hello.txt",
-						Digest: &remoteexecution.Digest{
-							Hash:      "3ffe1ce0624ece24e5d9b31c2342a6d4",
-							SizeBytes: 200,
-						},
+						Name:   "hello.txt",
+						Digest: fileDigest.GetProto(),
 					},
 				},
 			}, nil)
-		cdcParametersFetcher.EXPECT().
-			FetchCDCParameters(gomock.Any(), gomock.Any()).
-			Return(&remoteexecution.RepMaxCdcParams{MinChunkSizeBytes: 256 << 10, HorizonSizeBytes: 8 * 256 << 10}, nil).
-			AnyTimes()
-		fileDigest := digest.MustNewDigest("hello", remoteexecution.DigestFunction_MD5, "3ffe1ce0624ece24e5d9b31c2342a6d4", 200)
-		chunkBytesReader.EXPECT().Read(gomock.Any(), fileDigest).
-			Return(nil, status.Error(codes.NotFound, "Blob not found"))
+		chunkStorage.EXPECT().Prefetch(gomock.Any(), fileDigest.ToSingletonSet()).
+			Return(status.Error(codes.NotFound, "Blob not found"))
 
-		expectedStatus, err := status.New(codes.FailedPrecondition, "Failed to prefetch file \"hello.txt\": Blob not found").WithDetails(&errdetails.PreconditionFailure{
-			Violations: []*errdetails.PreconditionFailure_Violation{
-				{
-					Type: "MISSING",
-					Subject: digest.NewInstanceNamePatcher(fileDigest.GetInstanceName(), digest.EmptyInstanceName).
-						PatchDigest(fileDigest).
-						GetByteStreamReadPath(remoteexecution.Compressor_IDENTITY),
+		wantStatus, err := status.New(codes.FailedPrecondition, "Failed to prefetch file \"hello.txt\": Blob not found").WithDetails(
+			&errdetails.PreconditionFailure{
+				Violations: []*errdetails.PreconditionFailure_Violation{
+					{
+						Type: "MISSING",
+						Subject: digest.NewInstanceNamePatcher(fileDigest.GetInstanceName(), digest.EmptyInstanceName).
+							PatchDigest(fileDigest).
+							GetByteStreamReadPath(remoteexecution.Compressor_IDENTITY),
+					},
 				},
 			},
-		})
+		)
 		require.NoError(t, err)
+
 		testutil.RequireEqualProto(
 			t,
 			&remoteexecution.ExecuteResponse{
@@ -416,7 +412,7 @@ func TestPrefetchingBuildExecutor(t *testing.T) {
 						AuxiliaryMetadata: []*anypb.Any{defaultInputRootResourceUsage},
 					},
 				},
-				Status: expectedStatus.Proto(),
+				Status: wantStatus.Proto(),
 			},
 			buildExecutor.Execute(
 				ctx,
@@ -429,14 +425,12 @@ func TestPrefetchingBuildExecutor(t *testing.T) {
 		)
 	})
 
-	t.Run("ContentAddressableStorageMissingMultiChunkMapping", func(t *testing.T) {
-		// When a multi-chunk file's blob is missing, the first
-		// thing cas.ReadBlobAt does is fetch the chunk mapping. If
-		// that returns NOT_FOUND, the prefetching executor must
-		// convert it into a FAILED_PRECONDITION naming the file
-		// digest. Before the fix, the raw NOT_FOUND ("Could not
-		// fetch chunk mapping") escaped into the ExecuteResponse
-		// with no details, breaking the REv2 retry contract.
+	t.Run("ContentAddressableStorageMissingChunked", func(t *testing.T) {
+		// For a file that is made up of multiple chunks, a missing
+		// chunk must still be reported as a FAILED_PRECONDITION
+		// error that refers to the file, not to the chunk. This is
+		// the case that regressed when the existence precondition
+		// was applied at the chunk level.
 		baseBuildExecutor.EXPECT().Execute(
 			gomock.Any(),
 			filePool,
@@ -459,9 +453,13 @@ func TestPrefetchingBuildExecutor(t *testing.T) {
 				BloomFilter:              []byte{0xff},
 				BloomFilterHashFunctions: 1,
 			}, nil)
-		// A file of 1048576 bytes with MinChunkSizeBytes 262144 is
-		// multi-chunk (1048576 >= 2*262144).
-		fileDigest := digest.MustNewDigest("hello", remoteexecution.DigestFunction_MD5, "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0", 1048576)
+		// A file of 143 bytes is larger than twice the minimum
+		// chunk size, so it is stored as two chunks.
+		fileDigest := digest.MustNewDigest("hello", remoteexecution.DigestFunction_MD5, "c1df2b2b8aa945f29de62076a8f1e2d9", 143)
+		chunk1 := digest.MustNewDigest("hello", remoteexecution.DigestFunction_MD5, "9871f053ed93e778d5090e3dc038815d", 77)
+		chunk2 := digest.MustNewDigest("hello", remoteexecution.DigestFunction_MD5, "2044d462a0be5850ee579b02a1ca3b25", 66)
+		mapping, err := chunk.NewMappingFromDigests([]digest.Digest{chunk1, chunk2}, 143, true)
+		require.NoError(t, err)
 		directoryFetcher.EXPECT().GetDirectory(gomock.Any(), digest.MustNewDigest("hello", remoteexecution.DigestFunction_MD5, "095afbd64b6358665546558583c64d38", 456)).
 			Return(&remoteexecution.Directory{
 				Files: []*remoteexecution.FileNode{
@@ -471,24 +469,24 @@ func TestPrefetchingBuildExecutor(t *testing.T) {
 					},
 				},
 			}, nil)
-		cdcParametersFetcher.EXPECT().
-			FetchCDCParameters(gomock.Any(), gomock.Any()).
-			Return(&remoteexecution.RepMaxCdcParams{MinChunkSizeBytes: 256 << 10, HorizonSizeBytes: 8 * 256 << 10}, nil).
-			AnyTimes()
-		chunkMappingFetcher.EXPECT().FetchChunkMapping(gomock.Any(), fileDigest).
-			Return(chunk.Mapping{}, status.Error(codes.NotFound, "Blob not found"))
+		chunkMappingFetcher.EXPECT().FetchChunkMapping(gomock.Any(), fileDigest).Return(mapping, nil)
+		chunkStorage.EXPECT().Prefetch(gomock.Any(), digest.GetUnion([]digest.Set{chunk1.ToSingletonSet(), chunk2.ToSingletonSet()})).
+			Return(status.Error(codes.NotFound, "Chunk not found"))
 
-		expectedStatus, err := status.New(codes.FailedPrecondition, "Failed to prefetch file \"hello.txt\": Could not fetch chunk mapping: Blob not found").WithDetails(&errdetails.PreconditionFailure{
-			Violations: []*errdetails.PreconditionFailure_Violation{
-				{
-					Type: "MISSING",
-					Subject: digest.NewInstanceNamePatcher(fileDigest.GetInstanceName(), digest.EmptyInstanceName).
-						PatchDigest(fileDigest).
-						GetByteStreamReadPath(remoteexecution.Compressor_IDENTITY),
+		wantStatus, err := status.New(codes.FailedPrecondition, "Failed to prefetch file \"hello.txt\": Chunk not found").WithDetails(
+			&errdetails.PreconditionFailure{
+				Violations: []*errdetails.PreconditionFailure_Violation{
+					{
+						Type: "MISSING",
+						Subject: digest.NewInstanceNamePatcher(fileDigest.GetInstanceName(), digest.EmptyInstanceName).
+							PatchDigest(fileDigest).
+							GetByteStreamReadPath(remoteexecution.Compressor_IDENTITY),
+					},
 				},
 			},
-		})
+		)
 		require.NoError(t, err)
+
 		testutil.RequireEqualProto(
 			t,
 			&remoteexecution.ExecuteResponse{
@@ -497,7 +495,7 @@ func TestPrefetchingBuildExecutor(t *testing.T) {
 						AuxiliaryMetadata: []*anypb.Any{defaultInputRootResourceUsage},
 					},
 				},
-				Status: expectedStatus.Proto(),
+				Status: wantStatus.Proto(),
 			},
 			buildExecutor.Execute(
 				ctx,
@@ -510,14 +508,11 @@ func TestPrefetchingBuildExecutor(t *testing.T) {
 		)
 	})
 
-	t.Run("ContentAddressableStorageMissingMultiChunkChunk", func(t *testing.T) {
-		// When the chunk mapping is present but one of the chunks
-		// is missing, the NOT_FOUND returned by the chunk reader
-		// must be converted into a FAILED_PRECONDITION that names
-		// the *file* digest, not the chunk digest. Before the
-		// fix, the chunk-level wrapper produced a
-		// PreconditionFailure whose Subject was the chunk's
-		// bytestream path, which the client cannot re-upload.
+	t.Run("ContentAddressableStorageMissingChunkMapping", func(t *testing.T) {
+		// For a file that is made up of multiple chunks, a missing
+		// chunk mapping must also be reported as a
+		// FAILED_PRECONDITION error that refers to the file rather
+		// than escaping as a raw NOT_FOUND error.
 		baseBuildExecutor.EXPECT().Execute(
 			gomock.Any(),
 			filePool,
@@ -540,11 +535,7 @@ func TestPrefetchingBuildExecutor(t *testing.T) {
 				BloomFilter:              []byte{0xff},
 				BloomFilterHashFunctions: 1,
 			}, nil)
-		// A multi-chunk file (1048576 bytes) split into two
-		// 524288-byte chunks.
-		fileDigest := digest.MustNewDigest("hello", remoteexecution.DigestFunction_MD5, "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0", 1048576)
-		chunk0Digest := digest.MustNewDigest("hello", remoteexecution.DigestFunction_MD5, "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0", 524288)
-		chunk1Digest := digest.MustNewDigest("hello", remoteexecution.DigestFunction_MD5, "d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0", 524288)
+		fileDigest := digest.MustNewDigest("hello", remoteexecution.DigestFunction_MD5, "c1df2b2b8aa945f29de62076a8f1e2d9", 143)
 		directoryFetcher.EXPECT().GetDirectory(gomock.Any(), digest.MustNewDigest("hello", remoteexecution.DigestFunction_MD5, "095afbd64b6358665546558583c64d38", 456)).
 			Return(&remoteexecution.Directory{
 				Files: []*remoteexecution.FileNode{
@@ -554,29 +545,23 @@ func TestPrefetchingBuildExecutor(t *testing.T) {
 					},
 				},
 			}, nil)
-		cdcParametersFetcher.EXPECT().
-			FetchCDCParameters(gomock.Any(), gomock.Any()).
-			Return(&remoteexecution.RepMaxCdcParams{MinChunkSizeBytes: 256 << 10, HorizonSizeBytes: 8 * 256 << 10}, nil).
-			AnyTimes()
-		mapping, err := chunk.NewMappingFromDigests([]digest.Digest{chunk0Digest, chunk1Digest}, 1048576, true)
-		require.NoError(t, err)
 		chunkMappingFetcher.EXPECT().FetchChunkMapping(gomock.Any(), fileDigest).
-			Return(mapping, nil)
-		// ReadBlobAt reads the first chunk first; it is missing.
-		chunkBytesReader.EXPECT().Read(gomock.Any(), chunk0Digest).
-			Return(nil, status.Error(codes.NotFound, "Blob not found"))
+			Return(chunk.Mapping{}, status.Error(codes.NotFound, "Chunk mapping not found"))
 
-		expectedStatus, err := status.New(codes.FailedPrecondition, "Failed to prefetch file \"hello.txt\": Could not fetch chunk: Blob not found").WithDetails(&errdetails.PreconditionFailure{
-			Violations: []*errdetails.PreconditionFailure_Violation{
-				{
-					Type: "MISSING",
-					Subject: digest.NewInstanceNamePatcher(fileDigest.GetInstanceName(), digest.EmptyInstanceName).
-						PatchDigest(fileDigest).
-						GetByteStreamReadPath(remoteexecution.Compressor_IDENTITY),
+		wantStatus, err := status.New(codes.FailedPrecondition, "Failed to prefetch file \"hello.txt\": Failed to fetch chunk mapping for file 3-c1df2b2b8aa945f29de62076a8f1e2d9-143-hello: Chunk mapping not found").WithDetails(
+			&errdetails.PreconditionFailure{
+				Violations: []*errdetails.PreconditionFailure_Violation{
+					{
+						Type: "MISSING",
+						Subject: digest.NewInstanceNamePatcher(fileDigest.GetInstanceName(), digest.EmptyInstanceName).
+							PatchDigest(fileDigest).
+							GetByteStreamReadPath(remoteexecution.Compressor_IDENTITY),
+					},
 				},
 			},
-		})
+		)
 		require.NoError(t, err)
+
 		testutil.RequireEqualProto(
 			t,
 			&remoteexecution.ExecuteResponse{
@@ -585,7 +570,7 @@ func TestPrefetchingBuildExecutor(t *testing.T) {
 						AuxiliaryMetadata: []*anypb.Any{defaultInputRootResourceUsage},
 					},
 				},
-				Status: expectedStatus.Proto(),
+				Status: wantStatus.Proto(),
 			},
 			buildExecutor.Execute(
 				ctx,
@@ -750,10 +735,10 @@ func TestPrefetchingBuildExecutor(t *testing.T) {
 	profileLoggingBuildExecutor := builder.NewPrefetchingBuildExecutor(
 		baseBuildExecutor,
 		cas.ReadInfo{
-			ChunkBytesReader:     chunkBytesReader,
 			ChunkMappingFetcher:  chunkMappingFetcher,
 			CDCParametersFetcher: cdcParametersFetcher,
 		},
+		chunkStorage,
 		directoryFetcher,
 		fileReadSemaphore,
 		fileSystemAccessCache,
