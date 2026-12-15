@@ -56,7 +56,7 @@ type CompletedActionLogger interface {
 // connection with the server is interrupted.
 type RemoteCompletedActionLogger struct {
 	client               cal_proto.CompletedActionLoggerClient
-	maximumSendQueueSize int
+	maximumSendQueueSize uint32
 
 	lock       sync.Mutex
 	sendQueue  []*cal_proto.CompletedAction
@@ -67,7 +67,7 @@ type RemoteCompletedActionLogger struct {
 // with a predefined maximum capacity of stored messages. This ensures that
 // we don't overwhelm the server in case it is under heavy load
 // and cannot respond.
-func NewRemoteCompletedActionLogger(queueSize int, client cal_proto.CompletedActionLoggerClient) *RemoteCompletedActionLogger {
+func NewRemoteCompletedActionLogger(maximumSendQueueSize uint32, client cal_proto.CompletedActionLoggerClient) *RemoteCompletedActionLogger {
 	completedActionLoggerPrometheusMetrics.Do(func() {
 		prometheus.MustRegister(completedActionLoggerCompletedActionsAcknowledged)
 		prometheus.MustRegister(completedActionLoggerCompletedActionsLogged)
@@ -76,11 +76,11 @@ func NewRemoteCompletedActionLogger(queueSize int, client cal_proto.CompletedAct
 
 	return &RemoteCompletedActionLogger{
 		client:               client,
-		maximumSendQueueSize: queueSize,
+		maximumSendQueueSize: maximumSendQueueSize,
 
 		lock:       sync.Mutex{},
 		sendQueue:  []*cal_proto.CompletedAction{},
-		sendWakeup: make(chan struct{}, queueSize),
+		sendWakeup: make(chan struct{}),
 	}
 }
 
@@ -90,7 +90,7 @@ func NewRemoteCompletedActionLogger(queueSize int, client cal_proto.CompletedAct
 func (logger *RemoteCompletedActionLogger) LogCompletedAction(completedAction *cal_proto.CompletedAction) {
 	logger.lock.Lock()
 	defer logger.lock.Unlock()
-	if len(logger.sendQueue) < logger.maximumSendQueueSize {
+	if uint64(len(logger.sendQueue)) < uint64(logger.maximumSendQueueSize) {
 		logger.sendQueue = append(logger.sendQueue, completedAction)
 		close(logger.sendWakeup)
 		logger.sendWakeup = make(chan struct{})
