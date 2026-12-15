@@ -45,6 +45,24 @@ func newBuildQueueForRestoreTest(t *testing.T, now *time.Time, sizeClasses []uin
 	return bq
 }
 
+// cancelExecutionAndWait cancels a client's Execute() call, and waits for
+// the server to notice. The client sees the cancelation right away, while
+// the server only stops its timer and reads the clock some time later. A
+// test that doesn't wait for that may end before those calls are made.
+func cancelExecutionAndWait(t *testing.T, cancel context.CancelFunc, stream remoteexecution.Execution_ExecuteClient, clock *mock.MockClock, timer *mock.MockTimer, now time.Time) {
+	t.Helper()
+	timer.EXPECT().Stop().Return(true)
+	serverNoticed := make(chan struct{})
+	clock.EXPECT().Now().DoAndReturn(func() time.Time {
+		close(serverNoticed)
+		return now
+	})
+	cancel()
+	_, err := stream.Recv()
+	require.Error(t, err)
+	<-serverNoticed
+}
+
 func snapshotTaskForRestoreTest(stage remoteexecution.ExecutionStage_Value) *schedulerstate.TaskSnapshot {
 	task := &schedulerstate.TaskSnapshot{
 		InstanceName: "main",
@@ -662,17 +680,8 @@ func TestInMemoryBuildQueueSnapshotRestoreAndAdopt(t *testing.T) {
 	require.Equal(t, "22222222-2222-2222-2222-222222222222", op2Queued.Name)
 
 	// Interrupt client streams on bqO (simulating LeaderGate freeze before Snapshot).
-	timer1Exec.EXPECT().Stop().Return(true)
-	clockO.EXPECT().Now().Return(time.Unix(1005, 0))
-	cancel1()
-	_, err = stream1.Recv()
-	require.Error(t, err)
-
-	timer2.EXPECT().Stop().Return(true)
-	clockO.EXPECT().Now().Return(time.Unix(1005, 0))
-	cancel2()
-	_, err = stream2.Recv()
-	require.Error(t, err)
+	cancelExecutionAndWait(t, cancel1, stream1, clockO, timer1Exec, time.Unix(1005, 0))
+	cancelExecutionAndWait(t, cancel2, stream2, clockO, timer2, time.Unix(1005, 0))
 
 	// Take Snapshot on bqO at t=1005.
 	clockO.EXPECT().Now().Return(time.Unix(1005, 0))
@@ -900,11 +909,7 @@ func TestInMemoryBuildQueueAdoptionTimeoutReenqueuesTask(t *testing.T) {
 	_, err = stream1.Recv()
 	require.NoError(t, err)
 
-	timer1Exec.EXPECT().Stop().Return(true)
-	clockO.EXPECT().Now().Return(time.Unix(1003, 0))
-	cancel1()
-	_, err = stream1.Recv()
-	require.Error(t, err)
+	cancelExecutionAndWait(t, cancel1, stream1, clockO, timer1Exec, time.Unix(1003, 0))
 
 	clockO.EXPECT().Now().Return(time.Unix(1003, 0))
 	snap, err := bqO.Snapshot()
