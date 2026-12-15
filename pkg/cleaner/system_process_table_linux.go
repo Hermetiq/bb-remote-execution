@@ -4,9 +4,11 @@
 package cleaner
 
 import (
+	"bytes"
+	"errors"
+	"io"
 	"os"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/buildbarn/bb-storage/pkg/util"
@@ -16,19 +18,149 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// clockTicksPerSecond is the frequency, in Hertz, at which the Linux
-// kernel increments the per-process accounting counters reported in
-// /proc/<pid>/stat. On all architectures supported by Go this equals
-// USER_HZ, which is 100 Hz. It is used to convert the "starttime" field
-// (field 22) of /proc/<pid>/stat, which is expressed in clock ticks
-// since boot, into seconds.
-const clockTicksPerSecond = 100
+// getClockTicksPerSecond returns the unit in which the kernel reports
+// process start times. This is what sysconf(_SC_CLK_TCK) returns. Like
+// the C library, obtain it from the auxiliary vector, falling back to
+// USER_HZ, which is 100 on all architectures supported by Go.
+func getClockTicksPerSecond() uint64 {
+	if auxv, err := unix.Auxv(); err == nil {
+		for _, entry := range auxv {
+			if entry[0] == unix.AT_CLKTCK {
+				return uint64(entry[1])
+			}
+		}
+	}
+	return 100
+}
+
+var clockTicksPerSecond = getClockTicksPerSecond()
+
+// isProcessUnavailable returns true if an error that occurred while
+// inspecting a process indicates that the process terminated in the
+// meantime, or that procfs does not permit it to be inspected (e.g.,
+// due to the hidepid= mount option). Such processes are omitted from
+// the process table.
+func isProcessUnavailable(err error) bool {
+	return errors.Is(err, unix.ENOENT) ||
+		errors.Is(err, unix.ESRCH) ||
+		errors.Is(err, unix.EACCES) ||
+		errors.Is(err, unix.EPERM)
+}
+
+// getProcessStartTime extracts the time at which a process was started
+// from the contents of /proc/<pid>/stat. The time is relative to the
+// time at which the system booted.
+func getProcessStartTime(stat []byte) (time.Duration, error) {
+	// The second field holds the name of the executable in
+	// parentheses. As that name may itself contain spaces and
+	// parentheses, the fields that follow it must be located by
+	// searching for the last closing parenthesis.
+	nameEnd := bytes.LastIndexByte(stat, ')')
+	if nameEnd < 0 {
+		return 0, status.Error(codes.Internal, "Executable name is not terminated")
+	}
+	fields := bytes.Fields(stat[nameEnd+1:])
+
+	// The start time is the 22nd field, expressed in clock ticks.
+	// It is the 20th field that follows the executable name.
+	const startTimeIndex = 19
+	if len(fields) <= startTimeIndex {
+		return 0, status.Errorf(codes.Internal, "Expected at least %d fields after the executable name, while only %d are present", startTimeIndex+1, len(fields))
+	}
+	startTicks, err := strconv.ParseUint(string(fields[startTimeIndex]), 10, 64)
+	if err != nil {
+		return 0, util.StatusWrapWithCode(err, codes.Internal, "Invalid start time")
+	}
+
+	// Convert whole seconds and the remaining ticks separately, as
+	// multiplying the number of ticks by the number of nanoseconds
+	// per second would overflow after less than three years of
+	// uptime.
+	return time.Duration(startTicks/clockTicksPerSecond)*time.Second +
+		time.Duration(startTicks%clockTicksPerSecond)*time.Second/time.Duration(clockTicksPerSecond), nil
+}
+
+// getProcess obtains the properties of a single process through its
+// directory in procfs. The time at which the system booted is used to
+// convert the start time of the process to a wall clock time.
+func getProcess(procFD int, name string, pid int, bootTime time.Time) (Process, error) {
+	// Open the directory of the process and obtain all properties
+	// through that file descriptor. A file descriptor of a process
+	// directory keeps referring to that one process, meaning that
+	// the user ID and start time below belong to the same process,
+	// even if its process ID is reused in the meantime.
+	processFD, err := unix.Openat(procFD, name, unix.O_CLOEXEC|unix.O_DIRECTORY|unix.O_RDONLY, 0)
+	if err != nil {
+		return Process{}, err
+	}
+	defer unix.Close(processFD)
+
+	var processStat unix.Stat_t
+	if err := unix.Fstat(processFD, &processStat); err != nil {
+		return Process{}, err
+	}
+
+	// The timestamps of the directory cannot be used as the
+	// creation time of the process. They are set to the current
+	// time when procfs instantiates the inode of the directory,
+	// which happens again each time the inode has been evicted
+	// from the kernel's inode cache (e.g., under memory pressure).
+	// Use the start time that the kernel records for the process
+	// itself, which never changes.
+	statFD, err := unix.Openat(processFD, "stat", unix.O_CLOEXEC|unix.O_RDONLY, 0)
+	if err != nil {
+		return Process{}, err
+	}
+	statFile := os.NewFile(uintptr(statFD), "stat")
+	stat, err := io.ReadAll(statFile)
+	statFile.Close()
+	if err != nil {
+		return Process{}, err
+	}
+	startTime, err := getProcessStartTime(stat)
+	if err != nil {
+		return Process{}, err
+	}
+
+	return Process{
+		ProcessID:    pid,
+		UserID:       int(processStat.Uid),
+		CreationTime: bootTime.Add(startTime),
+	}, nil
+}
 
 type systemProcessTable struct{}
 
 func (systemProcessTable) GetProcesses() ([]Process, error) {
+	// The kernel reports the start times of processes relative to
+	// the time at which the system booted. Determine the latter,
+	// so that start times can be converted to wall clock times.
+	//
+	// The current time must be sampled before the time since boot.
+	// A delay between the two calls then makes processes appear
+	// to have been created earlier than they actually were, never
+	// later. The same holds for time during which the system is
+	// suspended, which the time since boot includes, while the
+	// monotonic clock reading of time.Now() does not. This
+	// guarantees that a process that already existed when
+	// time.Now() was called at some earlier point is never
+	// reported as having been created after that time. bb_runner
+	// depends on this for processes that already existed when it
+	// started, including itself.
+	//
+	// As creation times are derived from time.Now(), they carry a
+	// monotonic clock reading. Comparing them against other times
+	// obtained through time.Now() is therefore not affected by
+	// changes to the wall clock.
+	now := time.Now()
+	var timeSinceBoot unix.Timespec
+	if err := unix.ClockGettime(unix.CLOCK_BOOTTIME, &timeSinceBoot); err != nil {
+		return nil, util.StatusWrapWithCode(err, codes.Internal, "Failed to obtain the time since boot")
+	}
+	bootTime := now.Add(-time.Duration(timeSinceBoot.Nano()))
+
 	// Open procfs.
-	fd, err := unix.Open("/proc", unix.O_DIRECTORY|unix.O_RDONLY, 0)
+	fd, err := unix.Open("/proc", unix.O_CLOEXEC|unix.O_DIRECTORY|unix.O_RDONLY, 0)
 	if err != nil {
 		return nil, util.StatusWrapWithCode(err, codes.Internal, "Failed to open /proc")
 	}
@@ -41,15 +173,6 @@ func (systemProcessTable) GetProcesses() ([]Process, error) {
 		return nil, util.StatusWrapWithCode(err, codes.Internal, "Failed to obtain directory listing of /proc")
 	}
 
-	// Determine the time at which the system booted, by reading the
-	// "btime" line of /proc/stat. This is needed below to convert the
-	// start time of every process, which /proc/<pid>/stat reports in
-	// clock ticks since boot, into an absolute wall-clock time.
-	bootTime, err := getBootTime()
-	if err != nil {
-		return nil, err
-	}
-
 	var processes []Process
 	for _, name := range names {
 		// Filter out non-process entries (e.g., /proc/cmdline).
@@ -58,114 +181,15 @@ func (systemProcessTable) GetProcesses() ([]Process, error) {
 			continue
 		}
 
-		// Stat the /proc/<pid> directory entry to obtain the user
-		// ID of the process. The owner of this directory is the
-		// user ID of the process.
-		//
-		// The directory inode's timestamps are deliberately not
-		// used. The kernel stamps /proc/<pid> directory inodes with
-		// the current time whenever it (re-)instantiates them,
-		// which happens on the first lookup and again after the
-		// dentry/inode caches have been evicted. That timestamp is
-		// therefore unrelated to the process's actual start time
-		// and must not be used as the creation time; see
-		// getProcessStartTime below.
-		var stat unix.Stat_t
-		if err := unix.Fstatat(fd, name, &stat, unix.AT_SYMLINK_NOFOLLOW); os.IsNotExist(err) {
+		process, err := getProcess(fd, name, int(pid), bootTime)
+		if isProcessUnavailable(err) {
 			continue
 		} else if err != nil {
-			return nil, util.StatusWrapfWithCode(err, codes.Internal, "Failed to stat process %d", pid)
+			return nil, util.StatusWrapfWithCode(err, codes.Internal, "Failed to obtain properties of process %d", pid)
 		}
-
-		// Obtain the process's real start time from
-		// /proc/<pid>/stat. Processes may disappear between the
-		// directory listing above and reading their stat file; any
-		// failure to read or parse it is treated as "process no
-		// longer exists", which is the safe outcome: it causes the
-		// process to be skipped instead of being killed.
-		startTime, err := getProcessStartTime(name, bootTime)
-		if err != nil {
-			continue
-		}
-
-		processes = append(processes, Process{
-			ProcessID:    int(pid),
-			UserID:       int(stat.Uid),
-			CreationTime: startTime,
-		})
+		processes = append(processes, process)
 	}
 	return processes, nil
-}
-
-// getBootTime reads /proc/stat and returns the time at which the system
-// booted, as reported by its "btime" line.
-func getBootTime() (time.Time, error) {
-	contents, err := os.ReadFile("/proc/stat")
-	if err != nil {
-		return time.Time{}, util.StatusWrapWithCode(err, codes.Internal, "Failed to read /proc/stat")
-	}
-	return parseBootTime(string(contents))
-}
-
-// parseBootTime parses the contents of /proc/stat, returning the boot
-// time of the system as reported by its "btime" line.
-func parseBootTime(statContents string) (time.Time, error) {
-	for _, line := range strings.Split(statContents, "\n") {
-		if !strings.HasPrefix(line, "btime ") {
-			continue
-		}
-		seconds, err := strconv.ParseInt(line[len("btime "):], 10, 64)
-		if err != nil {
-			return time.Time{}, util.StatusWrapfWithCode(err, codes.Internal, "Failed to parse \"btime\" line of /proc/stat")
-		}
-		return time.Unix(seconds, 0), nil
-	}
-	return time.Time{}, status.Error(codes.Internal, "/proc/stat does not contain a \"btime\" line")
-}
-
-// getProcessStartTime reads /proc/<pid>/stat and returns the wall-clock
-// time at which the process started. processDirectory is the name of
-// the process's directory underneath /proc (i.e. the pid as a string).
-func getProcessStartTime(processDirectory string, bootTime time.Time) (time.Time, error) {
-	contents, err := os.ReadFile("/proc/" + processDirectory + "/stat")
-	if err != nil {
-		return time.Time{}, err
-	}
-	return parseProcessStartTime(string(contents), bootTime)
-}
-
-// parseProcessStartTime parses the contents of a /proc/<pid>/stat file
-// and returns the wall-clock time at which the process started.
-//
-// The process's start time is given by field 22 ("starttime") of
-// /proc/<pid>/stat, expressed in clock ticks since boot. This is the
-// only reliable source of a process's start time on Linux; it is
-// converted to an absolute wall-clock time by adding it to the boot
-// time obtained from /proc/stat.
-//
-// The "comm" field (field 2) is enclosed in parentheses and may contain
-// spaces and parentheses, so the file cannot simply be split on
-// whitespace. Parsing therefore starts immediately after the closing
-// parenthesis of "comm", which is the last parenthesis in the file.
-func parseProcessStartTime(statContents string, bootTime time.Time) (time.Time, error) {
-	rightParen := strings.LastIndexByte(statContents, ')')
-	if rightParen < 0 {
-		return time.Time{}, status.Error(codes.Internal, "Failed to parse /proc/<pid>/stat: missing closing parenthesis of \"comm\" field")
-	}
-	fields := strings.Fields(statContents[rightParen+1:])
-	// Fields (1-indexed): 1=pid, 2=comm, 3=state, 4=ppid, ...,
-	// 22=starttime. Having stripped pid and comm, fields[0]
-	// corresponds with field 3 (state), so starttime (field 22) is at
-	// index 22-3 = 19.
-	const startTimeFieldIndex = 19
-	if len(fields) <= startTimeFieldIndex {
-		return time.Time{}, status.Error(codes.Internal, "Failed to parse /proc/<pid>/stat: insufficient number of fields")
-	}
-	startTimeTicks, err := strconv.ParseInt(fields[startTimeFieldIndex], 10, 64)
-	if err != nil {
-		return time.Time{}, util.StatusWrapfWithCode(err, codes.Internal, "Failed to parse \"starttime\" field of /proc/<pid>/stat")
-	}
-	return bootTime.Add(time.Duration(startTimeTicks) * time.Second / clockTicksPerSecond), nil
 }
 
 // SystemProcessTable corresponds with the process table of the locally
