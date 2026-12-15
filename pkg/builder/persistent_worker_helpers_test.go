@@ -6,6 +6,7 @@ import (
 
 	remoteexecution "github.com/bazelbuild/remote-apis/build/bazel/remote/execution/v2"
 	"github.com/buildbarn/bb-remote-execution/internal/mock"
+	"github.com/buildbarn/bb-storage/pkg/blobstore/chunk"
 	"github.com/buildbarn/bb-storage/pkg/cas"
 	"github.com/buildbarn/bb-storage/pkg/digest"
 	"github.com/buildbarn/bb-storage/pkg/filesystem"
@@ -32,8 +33,12 @@ func newPersistentWorkerTestReadInfo(ctrl *gomock.Controller, get func(digest.Di
 	cdcParametersFetcher.EXPECT().FetchCDCParameters(gomock.Any(), gomock.Any()).Return(&remoteexecution.RepMaxCdcParams{
 		MinChunkSizeBytes: 1 << 30,
 	}, nil).AnyTimes()
+	chunkMappingFetcher := mock.NewMockMappingFetcher(ctrl)
+	chunkMappingFetcher.EXPECT().FetchChunkMapping(gomock.Any(), gomock.Any()).
+		Return(chunk.Mapping{}, status.Error(codes.NotFound, "Missing chunk mapping")).AnyTimes()
 	return cas.ReadInfo{
 		ChunkBytesReader:     chunkBytesReader,
+		ChunkMappingFetcher:  chunkMappingFetcher,
 		CDCParametersFetcher: cdcParametersFetcher,
 	}
 }
