@@ -233,6 +233,11 @@ type InMemoryBuildQueueConfiguration struct {
 // requests through the Remote Worker protocol to worker processes. All
 // of the state of the build queue (i.e., list of queued execution
 // requests and list of workers) is kept in memory.
+type inFlightDeduplicationKey struct {
+	actionDigest digest.Digest
+	platform     string
+}
+
 type InMemoryBuildQueue struct {
 	capabilities.Provider
 
@@ -253,10 +258,10 @@ type InMemoryBuildQueue struct {
 	// results for historical actions, up to a certain degree.
 	operationsNameMap map[string]*operation
 
-	// Map of each task that does not have DoNotCache set by digest.
-	// This map is used to deduplicate concurrent requests for the
-	// same action.
-	inFlightDeduplicationMap map[digest.Digest]*task
+	// Map of each task that does not have DoNotCache set by digest
+	// and routed platform. This map is used to deduplicate concurrent
+	// requests for the same action.
+	inFlightDeduplicationMap map[inFlightDeduplicationKey]*task
 
 	// Time value that is updated during every mutation of build
 	// queue state. This reduces the number of clock accesses, while
@@ -349,7 +354,7 @@ func NewInMemoryBuildQueue(actionReader reader.Reader[*remoteexecution.Action], 
 		platformQueuesTrie:                  platform.NewTrie(),
 		sizeClassQueues:                     map[sizeClassKey]*sizeClassQueue{},
 		operationsNameMap:                   map[string]*operation{},
-		inFlightDeduplicationMap:            map[digest.Digest]*task{},
+		inFlightDeduplicationMap:            map[inFlightDeduplicationKey]*task{},
 		executeAuthorizer:                   executeAuthorizer,
 		modifyDrainsAuthorizer:              modifyDrainsAuthorizer,
 		killOperationsAuthorizer:            killOperationsAuthorizer,
@@ -485,10 +490,26 @@ func (bq *InMemoryBuildQueue) Execute(in *remoteexecution.ExecuteRequest, out re
 	bq.enter(bq.clock.Now())
 	defer bq.leave()
 
-	if t, ok := bq.inFlightDeduplicationMap[actionDigest]; ok {
+	deduplicationKey := inFlightDeduplicationKey{
+		actionDigest: actionDigest,
+		platform:     platformKey.GetPlatformString(),
+	}
+	if t, ok := bq.inFlightDeduplicationMap[deduplicationKey]; ok && !action.DoNotCache && proto.Equal(action.Platform, t.desiredState.Action.Platform) {
 		// A task for the same action digest already exists
 		// against which we may deduplicate. No need to create a
 		// task.
+		//
+		// As ActionRouter.RouteAction() may return an Action that
+		// is mutated per request (e.g. based on requestMetadata),
+		// deduplication is only permitted when the current
+		// request's routing matches the existing task's. Concretely,
+		// the current request must be cacheable (DoNotCache not
+		// set, mirroring the insertion condition below) and the
+		// routed Platform must match the one the existing task is
+		// executing under. Requests that route to a different
+		// platform, or that the router marks DoNotCache, must not be
+		// served a shared result; they fall through to create a
+		// fresh task.
 		initialSizeClassSelector.Abandoned()
 		scq := t.getCurrentSizeClassQueue()
 		i := scq.getOrCreateInvocation(bq, invocationKeys)
@@ -546,8 +567,9 @@ func (bq *InMemoryBuildQueue) Execute(in *remoteexecution.ExecuteRequest, out re
 	actionWithCustomTimeout := *action
 	actionWithCustomTimeout.Timeout = durationpb.New(timeout)
 	t := &task{
-		operations:   map[*invocation]*operation{},
-		actionDigest: actionDigest,
+		operations:       map[*invocation]*operation{},
+		actionDigest:     actionDigest,
+		deduplicationKey: deduplicationKey,
 		desiredState: remoteworker.DesiredState_Executing{
 			ActionDigest:       in.ActionDigest,
 			Action:             &actionWithCustomTimeout,
@@ -563,7 +585,7 @@ func (bq *InMemoryBuildQueue) Execute(in *remoteexecution.ExecuteRequest, out re
 		stageChangeWakeup:       make(chan struct{}),
 	}
 	if !action.DoNotCache {
-		bq.inFlightDeduplicationMap[actionDigest] = t
+		bq.inFlightDeduplicationMap[deduplicationKey] = t
 		scq.inFlightDeduplicationsNew.Inc()
 	}
 	i := scq.getOrCreateInvocation(bq, invocationKeys)
@@ -2390,9 +2412,10 @@ func (o *operation) maybeStartCleanup(bq *InMemoryBuildQueue) {
 // may be multiple in case multiple clients request that the same action
 // is built and deduplication is performed.
 type task struct {
-	operations   map[*invocation]*operation
-	actionDigest digest.Digest
-	desiredState remoteworker.DesiredState_Executing
+	operations       map[*invocation]*operation
+	actionDigest     digest.Digest
+	deduplicationKey inFlightDeduplicationKey
+	desiredState     remoteworker.DesiredState_Executing
 
 	// The name of the target that triggered this operation. This
 	// field is not strictly necessary to implement the BuildQueue
@@ -2666,7 +2689,9 @@ func (t *task) complete(bq *InMemoryBuildQueue, executeResponse *remoteexecution
 		// after completion. This reduces memory usage
 		// significantly. Keep the Action digest, so that
 		// there's still a way to figure out what the task was.
-		delete(bq.inFlightDeduplicationMap, t.actionDigest)
+		if bq.inFlightDeduplicationMap[t.deduplicationKey] == t {
+			delete(bq.inFlightDeduplicationMap, t.deduplicationKey)
+		}
 		t.executeResponse = executeResponse
 		t.desiredState.Action = nil
 		close(t.stageChangeWakeup)

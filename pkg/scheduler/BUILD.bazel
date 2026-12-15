@@ -41,6 +41,7 @@ go_library(
 go_test(
     name = "scheduler_test",
     srcs = [
+        "in_memory_build_queue_dedup_repro_test.go",
         "in_memory_build_queue_feedback_e2e_test.go",
         "in_memory_build_queue_test.go",
     ],
