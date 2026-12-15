@@ -1,6 +1,7 @@
 package nfsv4_test
 
 import (
+	"bytes"
 	"context"
 	"testing"
 
@@ -15,6 +16,20 @@ import (
 
 	"google.golang.org/protobuf/types/known/structpb"
 )
+
+// authSysBody XDR-encodes an AUTH_SYS credential body, matching the
+// on-wire format described in RFC 5531, appendix A.
+func authSysBody(stamp uint32, machinename string, uid, gid uint32, gids []uint32) []byte {
+	var b bytes.Buffer
+	_, _ = (&rpcv2.AuthsysParms{
+		Stamp:       stamp,
+		Machinename: machinename,
+		Uid:         uid,
+		Gid:         gid,
+		Gids:        gids,
+	}).WriteTo(&b)
+	return b.Bytes()
+}
 
 func TestSystemAuthenticator(t *testing.T) {
 	ctx := context.Background()
@@ -200,5 +215,98 @@ func TestSystemAuthenticator(t *testing.T) {
 			}),
 		}, metadata2)
 		require.Equal(t, rpcv2.OpaqueAuth{Flavor: rpcv2.AUTH_NONE}, verifier2)
+	})
+}
+
+// TestSystemAuthenticator_UIDComparisons verifies that JMESPath
+// comparison operators against the AUTH_SYS credential fields (stamp,
+// uid, gid, gids) behave at runtime exactly as they do during startup
+// test-vector validation.
+//
+// The configuration proto documents the expression input as JSON numbers,
+// which decode to float64 via structpb. go-jmespath's comparators are
+// type-sensitive: ordering operators only operate on float64 and silently
+// return nil otherwise, while == and != use reflect.DeepEqual. Supplying
+// the native uint32 fields of rpcv2.AuthsysParms would therefore make
+// validated configurations diverge at runtime, turning comparisons into
+// nil/false and causing NewAuthenticationMetadataFromRaw to reject the
+// result (AUTH_BADCRED) for the aggregate form.
+func TestSystemAuthenticator_UIDComparisons(t *testing.T) {
+	ctx := context.Background()
+	authenticator := nfsv4.NewSystemAuthenticator(
+		jmespath.MustCompile("{\"public\": {\"is_worker\": uid < `2000`, \"low_gid\": gid < `1000`, \"first_gid_below_1000\": gids[0] < `1000`}}"),
+		10, eviction.NewLRUSet[nfsv4.SystemAuthenticatorCacheKey](),
+	)
+
+	t.Run("BelowThreshold", func(t *testing.T) {
+		ctxWithMetadata, _, s := authenticator.Authenticate(
+			ctx,
+			&rpcv2.OpaqueAuth{
+				Flavor: rpcv2.AUTH_SYS,
+				Body:   authSysBody(0x7bfe88fc, "localhost", 1000, 100, []uint32{12, 20}),
+			},
+			&rpcv2.OpaqueAuth{Flavor: rpcv2.AUTH_NONE},
+		)
+		require.Equal(t, rpcv2.AUTH_OK, s)
+		metadata, _ := auth.AuthenticationMetadataFromContext(ctxWithMetadata).GetPublicProto()
+		testutil.RequireEqualProto(t, &auth_pb.AuthenticationMetadata{
+			Public: structpb.NewStructValue(&structpb.Struct{
+				Fields: map[string]*structpb.Value{
+					"is_worker":            structpb.NewBoolValue(true),
+					"low_gid":              structpb.NewBoolValue(true),
+					"first_gid_below_1000": structpb.NewBoolValue(true),
+				},
+			}),
+		}, metadata)
+	})
+
+	t.Run("EqualityAndInequality", func(t *testing.T) {
+		eqAuthenticator := nfsv4.NewSystemAuthenticator(
+			jmespath.MustCompile("{\"public\": {\"matches\": uid == `1000`, \"differs\": stamp != `0`}}"),
+			10, eviction.NewLRUSet[nfsv4.SystemAuthenticatorCacheKey](),
+		)
+		ctxWithMetadata, _, s := eqAuthenticator.Authenticate(
+			ctx,
+			&rpcv2.OpaqueAuth{
+				Flavor: rpcv2.AUTH_SYS,
+				Body:   authSysBody(0x7bfe88fc, "localhost", 1000, 100, []uint32{12, 20}),
+			},
+			&rpcv2.OpaqueAuth{Flavor: rpcv2.AUTH_NONE},
+		)
+		require.Equal(t, rpcv2.AUTH_OK, s)
+		metadata, _ := auth.AuthenticationMetadataFromContext(ctxWithMetadata).GetPublicProto()
+		testutil.RequireEqualProto(t, &auth_pb.AuthenticationMetadata{
+			Public: structpb.NewStructValue(&structpb.Struct{
+				Fields: map[string]*structpb.Value{
+					"matches": structpb.NewBoolValue(true),
+					"differs": structpb.NewBoolValue(true),
+				},
+			}),
+		}, metadata)
+	})
+
+	t.Run("ComparisonResultingInNullMustNotBeRejected", func(t *testing.T) {
+		// With uint32 input, ``uid < `2000` && `{"public":"worker"}` ``
+		// evaluates to nil (the ordering comparison returns nil for
+		// non-float64 operands, short-circuiting && to nil).
+		// NewAuthenticationMetadataFromRaw(nil) then fails, which the
+		// authenticator translates to AUTH_BADCRED. With float64 input
+		// the comparison succeeds and AUTH_OK is returned.
+		andAuthenticator := nfsv4.NewSystemAuthenticator(
+			jmespath.MustCompile("uid < `2000` && `{\"public\":\"worker\"}`"),
+			10, eviction.NewLRUSet[nfsv4.SystemAuthenticatorCacheKey](),
+		)
+		ctxWithMetadata, _, s := andAuthenticator.Authenticate(
+			ctx,
+			&rpcv2.OpaqueAuth{
+				Flavor: rpcv2.AUTH_SYS,
+				Body:   authSysBody(0x7bfe88fc, "localhost", 1000, 100, []uint32{12, 20}),
+			},
+			&rpcv2.OpaqueAuth{Flavor: rpcv2.AUTH_NONE},
+		)
+		require.Equal(t, rpcv2.AUTH_OK, s)
+		require.Equal(t, map[string]any{
+			"public": "worker",
+		}, auth.AuthenticationMetadataFromContext(ctxWithMetadata).GetRaw())
 	})
 }
