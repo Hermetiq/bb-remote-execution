@@ -12,8 +12,7 @@
 # hermetiq/BUILD.bazel).
 #
 # The pipeline slug MUST be `bb-remote-execution`: the WIF provider only lets
-# main-branch builds of that slug impersonate bk-bb-remote-execution
-# (cloud-native/pulumi-iac/buildkite-oidc).
+# main-branch builds of that slug impersonate bk-bb-remote-execution.
 
 agents:
   queue: "linux-medium"
