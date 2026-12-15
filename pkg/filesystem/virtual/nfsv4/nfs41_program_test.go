@@ -4433,6 +4433,188 @@ func TestNFS41ProgramCompound_OP_SEQUENCE(t *testing.T) {
 	})
 }
 
+func TestNFS41ProgramCompound_DuplicateSEQUENCERequestWhileInFlight(t *testing.T) {
+	// Regression test for the SEQUENCE duplicate-request deduplication
+	// path (RFC 8881, section 2.10.6.1.3, "Duplicated request"). When a
+	// retransmitted COMPOUND whose SEQUENCE carries sa_sequenceid ==
+	// last_sequenceid + 1 arrives while the original is still executing
+	// on a busy slot, the duplicate must be registered as a waiter and
+	// unblocked with the original's result when it completes. Previously
+	// the waiter channel was never appended to currentSequenceWaiters,
+	// causing the duplicate to hang forever on an unbuffered receive.
+	ctrl, ctx := gomock.WithContext(context.Background(), t)
+
+	rootDirectory := mock.NewMockVirtualDirectory(ctrl)
+	rootDirectory.EXPECT().VirtualGetAttributes(gomock.Any(), virtual.AttributesMaskFileHandle, gomock.Any()).
+		Do(func(ctx context.Context, requested virtual.AttributesMask, attributes *virtual.Attributes) {
+			attributes.SetFileHandle([]byte{0xce, 0xb3, 0xe0, 0x45, 0xd1, 0xf4, 0x9d, 0x58})
+		})
+	handleResolver := mock.NewMockHandleResolver(ctrl)
+	serverOwner := nfsv4_xdr.ServerOwner4{
+		SoMinorId: 0x7ce2ca8e8dba70ef,
+		SoMajorId: []byte{0xb8, 0x6d, 0x25, 0x82, 0xb1, 0x77, 0xe1, 0xf0},
+	}
+	serverScope := []byte{0x4a, 0x92, 0xbc, 0x46, 0xf9, 0xde, 0x21, 0xc1}
+	randomNumberGenerator := mock.NewMockSingleThreadedGenerator(ctrl)
+	rebootVerifier := nfsv4_xdr.Verifier4{0xe7, 0x04, 0x52, 0x70, 0xc4, 0x8a, 0x5b, 0xc3}
+	clock := mock.NewMockClock(ctrl)
+	program := nfsv4.NewNFS41Program(
+		rootDirectory,
+		nfsv4.NewOpenedFilesPool(handleResolver.Call),
+		serverOwner,
+		serverScope,
+		&nfsv4_xdr.ChannelAttrs4{
+			CaHeaderpadsize:         0,
+			CaMaxrequestsize:        1 * 1024 * 1024,
+			CaMaxresponsesize:       2 * 1024 * 1024,
+			CaMaxresponsesizeCached: 64 * 1024,
+			CaMaxoperations:         100,
+			CaMaxrequests:           100,
+		},
+		randomNumberGenerator,
+		rebootVerifier,
+		clock,
+		/* enforcedLeaseTime = */ 2*time.Minute,
+		/* announcedLeaseTime = */ time.Minute,
+		path.UNIXFormat,
+		[]nfsv4_xdr.Secinfo4{&nfsv4_xdr.Secinfo4_default{Flavor: rpcv2.AUTH_NONE}},
+	)
+
+	sessionID := [...]byte{
+		0x0c, 0x7a, 0x3c, 0x7a, 0xa2, 0xd4, 0x2d, 0x9e,
+		0xd3, 0x00, 0x96, 0x80, 0x6d, 0x93, 0xd1, 0x1c,
+	}
+
+	clock.EXPECT().Now().Return(time.Unix(2000, 0)).Times(2)
+	exchangeIDAndCreateSessionForTesting(
+		ctx,
+		t,
+		serverOwner,
+		serverScope,
+		randomNumberGenerator,
+		program,
+		sessionID,
+	)
+
+	// A COMPOUND that starts a new sequence (sa_sequenceid == 1) and
+	// then performs a GETATTR against the root. The GETATTR is made to
+	// block, keeping the slot busy while a duplicate of the same
+	// COMPOUND arrives. Both the original and the duplicate send the
+	// identical request, as a retransmitting client would.
+	compound := &nfsv4_xdr.Compound4args{
+		Tag:          "compound",
+		Minorversion: 1,
+		Argarray: []nfsv4_xdr.NfsArgop4{
+			&nfsv4_xdr.NfsArgop4_OP_SEQUENCE{
+				Opsequence: nfsv4_xdr.Sequence4args{
+					SaSessionid:     sessionID,
+					SaSequenceid:    1,
+					SaSlotid:        0,
+					SaHighestSlotid: 0,
+					SaCachethis:     true,
+				},
+			},
+			&nfsv4_xdr.NfsArgop4_OP_PUTROOTFH{},
+			&nfsv4_xdr.NfsArgop4_OP_GETATTR{},
+		},
+	}
+
+	releaseGetAttr := make(chan struct{})
+	getAttrEntered := make(chan struct{})
+	duplicateEntered := make(chan struct{})
+	releaseFinalize := make(chan struct{})
+
+	// clock.Now is invoked, in order, from: the original SEQUENCE's
+	// enter, the duplicate SEQUENCE's enter, and the original
+	// SEQUENCE's finalization enter. The last two are gated to make
+	// the scheduling of the duplicate deterministic.
+	clock.EXPECT().Now().Return(time.Unix(2002, 0))
+	clock.EXPECT().Now().Return(time.Unix(2003, 0)).
+		Do(func() { close(duplicateEntered) })
+	clock.EXPECT().Now().Return(time.Unix(2004, 0)).
+		Do(func() { <-releaseFinalize })
+
+	// The GETATTR executed by the original blocks, so the slot stays
+	// marked busy while the duplicate is dispatched.
+	rootDirectory.EXPECT().VirtualGetAttributes(gomock.Any(), virtual.AttributesMask(0), gomock.Any()).
+		Do(func(ctx context.Context, requested virtual.AttributesMask, attributes *virtual.Attributes) {
+			close(getAttrEntered)
+			<-releaseGetAttr
+		})
+
+	type compoundOutcome struct {
+		res *nfsv4_xdr.Compound4res
+		err error
+	}
+	originalDone := make(chan compoundOutcome, 1)
+	duplicateDone := make(chan compoundOutcome, 1)
+
+	go func() {
+		res, err := program.NfsV4Nfsproc4Compound(ctx, compound)
+		originalDone <- compoundOutcome{res, err}
+	}()
+
+	// Wait until the original is parked inside the GETATTR, which is
+	// only reached after the slot has been marked busy.
+	<-getAttrEntered
+
+	go func() {
+		res, err := program.NfsV4Nfsproc4Compound(ctx, compound)
+		duplicateDone <- compoundOutcome{res, err}
+	}()
+
+	// Wait until the duplicate's opSequence has been entered.
+	<-duplicateEntered
+
+	// The duplicate must be parked waiting for the original to
+	// broadcast its result, instead of returning immediately.
+	select {
+	case <-duplicateDone:
+		t.Fatal("Duplicate SEQUENCE returned before the original completed")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	// Allow the original to complete its operations. The original's
+	// finalization enter is gated on releaseFinalize, so it cannot
+	// broadcast before we let it, guaranteeing the duplicate has
+	// registered its waiter channel.
+	close(releaseGetAttr)
+	close(releaseFinalize)
+
+	var originalRes, duplicateRes compoundOutcome
+	select {
+	case duplicateRes = <-duplicateDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Duplicate SEQUENCE hung after the original completed")
+	}
+	select {
+	case originalRes = <-originalDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Original SEQUENCE hung")
+	}
+
+	require.NoError(t, originalRes.err)
+	require.NoError(t, duplicateRes.err)
+
+	// Per RFC 8881, section 2.10.6.1.3, a duplicate request must
+	// receive the same reply as the original. The duplicate unblocked
+	// with the original's result through the broadcast.
+	require.Equal(t, originalRes.res, duplicateRes.res)
+	require.Equal(t, nfsv4_xdr.NFS4_OK, duplicateRes.res.Status)
+	require.Len(t, duplicateRes.res.Resarray, 3)
+	require.IsType(t, &nfsv4_xdr.NfsResop4_OP_SEQUENCE{}, duplicateRes.res.Resarray[0])
+	require.Equal(t, &nfsv4_xdr.Sequence4res_NFS4_OK{
+		SrResok4: nfsv4_xdr.Sequence4resok{
+			SrSessionid:           sessionID,
+			SrSequenceid:          1,
+			SrSlotid:              0,
+			SrHighestSlotid:       99,
+			SrTargetHighestSlotid: 99,
+			SrStatusFlags:         0,
+		},
+	}, duplicateRes.res.Resarray[0].(*nfsv4_xdr.NfsResop4_OP_SEQUENCE).Opsequence)
+}
+
 func TestNFS41ProgramCompound_OP_TEST_STATEID(t *testing.T) {
 	ctrl, ctx := gomock.WithContext(context.Background(), t)
 
