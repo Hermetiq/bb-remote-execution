@@ -2,6 +2,11 @@
    "jobs": {
       "build_and_test": {
          "name": "build_and_test ${{ matrix.host.os }}",
+         "permissions": {
+            "contents": "read",
+            "id-token": "write",
+            "packages": "write"
+         },
          "runs-on": "${{ matrix.host.os }}",
          "steps": [
             {
@@ -24,12 +29,12 @@
                "run": "bazel ${{ matrix.host.platform_name == 'linux_amd64' && 'test --test_output=errors' || 'build --@bazel_tools//tools/test:incompatible_use_default_test_toolchain=False' }} --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_amd64 //..."
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_amd64: copy bb_noop_worker",
                "run": "rm -f bb_noop_worker.linux_amd64 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_amd64 //cmd/bb_noop_worker $(pwd)/bb_noop_worker.linux_amd64"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_amd64: upload bb_noop_worker",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -38,12 +43,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_amd64: copy bb_runner",
                "run": "rm -f bb_runner.linux_amd64 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_amd64 //cmd/bb_runner $(pwd)/bb_runner.linux_amd64"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_amd64: upload bb_runner",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -52,12 +57,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_amd64: copy bb_scheduler",
                "run": "rm -f bb_scheduler.linux_amd64 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_amd64 //cmd/bb_scheduler $(pwd)/bb_scheduler.linux_amd64"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_amd64: upload bb_scheduler",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -66,12 +71,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_amd64: copy bb_virtual_tmp",
                "run": "rm -f bb_virtual_tmp.linux_amd64 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_amd64 //cmd/bb_virtual_tmp $(pwd)/bb_virtual_tmp.linux_amd64"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_amd64: upload bb_virtual_tmp",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -80,12 +85,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_amd64: copy bb_worker",
                "run": "rm -f bb_worker.linux_amd64 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_amd64 //cmd/bb_worker $(pwd)/bb_worker.linux_amd64"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_amd64: upload bb_worker",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -94,12 +99,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_amd64: copy fake_python",
                "run": "rm -f fake_python.linux_amd64 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_amd64 //cmd/fake_python $(pwd)/fake_python.linux_amd64"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_amd64: upload fake_python",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -108,12 +113,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_amd64: copy fake_xcrun",
                "run": "rm -f fake_xcrun.linux_amd64 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_amd64 //cmd/fake_xcrun $(pwd)/fake_xcrun.linux_amd64"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_amd64: upload fake_xcrun",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -127,12 +132,12 @@
                "run": "bazel ${{ matrix.host.platform_name == 'linux_amd64_v3' && 'test --test_output=errors' || 'build --@bazel_tools//tools/test:incompatible_use_default_test_toolchain=False' }} --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_amd64_v3 //..."
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_amd64_v3: copy bb_noop_worker",
                "run": "rm -f bb_noop_worker.linux_amd64_v3 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_amd64_v3 //cmd/bb_noop_worker $(pwd)/bb_noop_worker.linux_amd64_v3"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_amd64_v3: upload bb_noop_worker",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -141,12 +146,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_amd64_v3: copy bb_runner",
                "run": "rm -f bb_runner.linux_amd64_v3 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_amd64_v3 //cmd/bb_runner $(pwd)/bb_runner.linux_amd64_v3"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_amd64_v3: upload bb_runner",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -155,12 +160,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_amd64_v3: copy bb_scheduler",
                "run": "rm -f bb_scheduler.linux_amd64_v3 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_amd64_v3 //cmd/bb_scheduler $(pwd)/bb_scheduler.linux_amd64_v3"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_amd64_v3: upload bb_scheduler",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -169,12 +174,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_amd64_v3: copy bb_virtual_tmp",
                "run": "rm -f bb_virtual_tmp.linux_amd64_v3 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_amd64_v3 //cmd/bb_virtual_tmp $(pwd)/bb_virtual_tmp.linux_amd64_v3"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_amd64_v3: upload bb_virtual_tmp",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -183,12 +188,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_amd64_v3: copy bb_worker",
                "run": "rm -f bb_worker.linux_amd64_v3 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_amd64_v3 //cmd/bb_worker $(pwd)/bb_worker.linux_amd64_v3"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_amd64_v3: upload bb_worker",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -197,12 +202,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_amd64_v3: copy fake_python",
                "run": "rm -f fake_python.linux_amd64_v3 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_amd64_v3 //cmd/fake_python $(pwd)/fake_python.linux_amd64_v3"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_amd64_v3: upload fake_python",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -211,12 +216,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_amd64_v3: copy fake_xcrun",
                "run": "rm -f fake_xcrun.linux_amd64_v3 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_amd64_v3 //cmd/fake_xcrun $(pwd)/fake_xcrun.linux_amd64_v3"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_amd64_v3: upload fake_xcrun",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -230,12 +235,12 @@
                "run": "bazel ${{ matrix.host.platform_name == 'linux_amd64' && 'test --test_output=errors' || 'build --@bazel_tools//tools/test:incompatible_use_default_test_toolchain=False' }} --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_386 //..."
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_386: copy bb_noop_worker",
                "run": "rm -f bb_noop_worker.linux_386 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_386 //cmd/bb_noop_worker $(pwd)/bb_noop_worker.linux_386"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_386: upload bb_noop_worker",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -244,12 +249,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_386: copy bb_runner",
                "run": "rm -f bb_runner.linux_386 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_386 //cmd/bb_runner $(pwd)/bb_runner.linux_386"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_386: upload bb_runner",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -258,12 +263,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_386: copy bb_scheduler",
                "run": "rm -f bb_scheduler.linux_386 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_386 //cmd/bb_scheduler $(pwd)/bb_scheduler.linux_386"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_386: upload bb_scheduler",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -272,12 +277,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_386: copy bb_virtual_tmp",
                "run": "rm -f bb_virtual_tmp.linux_386 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_386 //cmd/bb_virtual_tmp $(pwd)/bb_virtual_tmp.linux_386"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_386: upload bb_virtual_tmp",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -286,12 +291,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_386: copy bb_worker",
                "run": "rm -f bb_worker.linux_386 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_386 //cmd/bb_worker $(pwd)/bb_worker.linux_386"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_386: upload bb_worker",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -300,12 +305,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_386: copy fake_python",
                "run": "rm -f fake_python.linux_386 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_386 //cmd/fake_python $(pwd)/fake_python.linux_386"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_386: upload fake_python",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -314,12 +319,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_386: copy fake_xcrun",
                "run": "rm -f fake_xcrun.linux_386 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_386 //cmd/fake_xcrun $(pwd)/fake_xcrun.linux_386"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_386: upload fake_xcrun",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -333,12 +338,12 @@
                "run": "bazel ${{ matrix.host.platform_name == 'linux_arm' && 'test --test_output=errors' || 'build --@bazel_tools//tools/test:incompatible_use_default_test_toolchain=False' }} --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_arm //..."
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_arm: copy bb_noop_worker",
                "run": "rm -f bb_noop_worker.linux_arm && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_arm //cmd/bb_noop_worker $(pwd)/bb_noop_worker.linux_arm"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_arm: upload bb_noop_worker",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -347,12 +352,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_arm: copy bb_runner",
                "run": "rm -f bb_runner.linux_arm && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_arm //cmd/bb_runner $(pwd)/bb_runner.linux_arm"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_arm: upload bb_runner",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -361,12 +366,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_arm: copy bb_scheduler",
                "run": "rm -f bb_scheduler.linux_arm && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_arm //cmd/bb_scheduler $(pwd)/bb_scheduler.linux_arm"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_arm: upload bb_scheduler",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -375,12 +380,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_arm: copy bb_virtual_tmp",
                "run": "rm -f bb_virtual_tmp.linux_arm && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_arm //cmd/bb_virtual_tmp $(pwd)/bb_virtual_tmp.linux_arm"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_arm: upload bb_virtual_tmp",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -389,12 +394,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_arm: copy bb_worker",
                "run": "rm -f bb_worker.linux_arm && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_arm //cmd/bb_worker $(pwd)/bb_worker.linux_arm"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_arm: upload bb_worker",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -403,12 +408,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_arm: copy fake_python",
                "run": "rm -f fake_python.linux_arm && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_arm //cmd/fake_python $(pwd)/fake_python.linux_arm"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_arm: upload fake_python",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -417,12 +422,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_arm: copy fake_xcrun",
                "run": "rm -f fake_xcrun.linux_arm && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_arm //cmd/fake_xcrun $(pwd)/fake_xcrun.linux_arm"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_arm: upload fake_xcrun",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -436,12 +441,12 @@
                "run": "bazel ${{ matrix.host.platform_name == 'linux_arm64' && 'test --test_output=errors' || 'build --@bazel_tools//tools/test:incompatible_use_default_test_toolchain=False' }} --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_arm64 //..."
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_arm64: copy bb_noop_worker",
                "run": "rm -f bb_noop_worker.linux_arm64 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_arm64 //cmd/bb_noop_worker $(pwd)/bb_noop_worker.linux_arm64"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_arm64: upload bb_noop_worker",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -450,12 +455,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_arm64: copy bb_runner",
                "run": "rm -f bb_runner.linux_arm64 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_arm64 //cmd/bb_runner $(pwd)/bb_runner.linux_arm64"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_arm64: upload bb_runner",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -464,12 +469,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_arm64: copy bb_scheduler",
                "run": "rm -f bb_scheduler.linux_arm64 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_arm64 //cmd/bb_scheduler $(pwd)/bb_scheduler.linux_arm64"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_arm64: upload bb_scheduler",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -478,12 +483,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_arm64: copy bb_virtual_tmp",
                "run": "rm -f bb_virtual_tmp.linux_arm64 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_arm64 //cmd/bb_virtual_tmp $(pwd)/bb_virtual_tmp.linux_arm64"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_arm64: upload bb_virtual_tmp",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -492,12 +497,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_arm64: copy bb_worker",
                "run": "rm -f bb_worker.linux_arm64 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_arm64 //cmd/bb_worker $(pwd)/bb_worker.linux_arm64"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_arm64: upload bb_worker",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -506,12 +511,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_arm64: copy fake_python",
                "run": "rm -f fake_python.linux_arm64 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_arm64 //cmd/fake_python $(pwd)/fake_python.linux_arm64"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_arm64: upload fake_python",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -520,12 +525,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_arm64: copy fake_xcrun",
                "run": "rm -f fake_xcrun.linux_arm64 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_arm64 //cmd/fake_xcrun $(pwd)/fake_xcrun.linux_arm64"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "linux_arm64: upload fake_xcrun",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -539,12 +544,12 @@
                "run": "bazel ${{ matrix.host.platform_name == 'darwin_amd64' && 'test --test_output=errors' || 'build --@bazel_tools//tools/test:incompatible_use_default_test_toolchain=False' }} --platforms=@com_github_buildbarn_bb_storage//tools/platforms:darwin_amd64 //..."
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "darwin_amd64: copy bb_noop_worker",
                "run": "rm -f bb_noop_worker.darwin_amd64 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:darwin_amd64 //cmd/bb_noop_worker $(pwd)/bb_noop_worker.darwin_amd64"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "darwin_amd64: upload bb_noop_worker",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -553,12 +558,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "darwin_amd64: copy bb_runner",
                "run": "rm -f bb_runner.darwin_amd64 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:darwin_amd64 //cmd/bb_runner $(pwd)/bb_runner.darwin_amd64"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "darwin_amd64: upload bb_runner",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -567,12 +572,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "darwin_amd64: copy bb_scheduler",
                "run": "rm -f bb_scheduler.darwin_amd64 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:darwin_amd64 //cmd/bb_scheduler $(pwd)/bb_scheduler.darwin_amd64"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "darwin_amd64: upload bb_scheduler",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -581,12 +586,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "darwin_amd64: copy bb_virtual_tmp",
                "run": "rm -f bb_virtual_tmp.darwin_amd64 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:darwin_amd64 //cmd/bb_virtual_tmp $(pwd)/bb_virtual_tmp.darwin_amd64"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "darwin_amd64: upload bb_virtual_tmp",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -595,12 +600,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "darwin_amd64: copy bb_worker",
                "run": "rm -f bb_worker.darwin_amd64 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:darwin_amd64 //cmd/bb_worker $(pwd)/bb_worker.darwin_amd64"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "darwin_amd64: upload bb_worker",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -609,12 +614,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "darwin_amd64: copy fake_python",
                "run": "rm -f fake_python.darwin_amd64 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:darwin_amd64 //cmd/fake_python $(pwd)/fake_python.darwin_amd64"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "darwin_amd64: upload fake_python",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -623,12 +628,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "darwin_amd64: copy fake_xcrun",
                "run": "rm -f fake_xcrun.darwin_amd64 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:darwin_amd64 //cmd/fake_xcrun $(pwd)/fake_xcrun.darwin_amd64"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "darwin_amd64: upload fake_xcrun",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -642,12 +647,12 @@
                "run": "bazel ${{ matrix.host.platform_name == 'darwin_arm64' && 'test --test_output=errors' || 'build --@bazel_tools//tools/test:incompatible_use_default_test_toolchain=False' }} --platforms=@com_github_buildbarn_bb_storage//tools/platforms:darwin_arm64 //..."
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "darwin_arm64: copy bb_noop_worker",
                "run": "rm -f bb_noop_worker.darwin_arm64 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:darwin_arm64 //cmd/bb_noop_worker $(pwd)/bb_noop_worker.darwin_arm64"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "darwin_arm64: upload bb_noop_worker",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -656,12 +661,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "darwin_arm64: copy bb_runner",
                "run": "rm -f bb_runner.darwin_arm64 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:darwin_arm64 //cmd/bb_runner $(pwd)/bb_runner.darwin_arm64"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "darwin_arm64: upload bb_runner",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -670,12 +675,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "darwin_arm64: copy bb_scheduler",
                "run": "rm -f bb_scheduler.darwin_arm64 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:darwin_arm64 //cmd/bb_scheduler $(pwd)/bb_scheduler.darwin_arm64"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "darwin_arm64: upload bb_scheduler",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -684,12 +689,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "darwin_arm64: copy bb_virtual_tmp",
                "run": "rm -f bb_virtual_tmp.darwin_arm64 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:darwin_arm64 //cmd/bb_virtual_tmp $(pwd)/bb_virtual_tmp.darwin_arm64"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "darwin_arm64: upload bb_virtual_tmp",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -698,12 +703,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "darwin_arm64: copy bb_worker",
                "run": "rm -f bb_worker.darwin_arm64 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:darwin_arm64 //cmd/bb_worker $(pwd)/bb_worker.darwin_arm64"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "darwin_arm64: upload bb_worker",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -712,12 +717,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "darwin_arm64: copy fake_python",
                "run": "rm -f fake_python.darwin_arm64 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:darwin_arm64 //cmd/fake_python $(pwd)/fake_python.darwin_arm64"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "darwin_arm64: upload fake_python",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -726,12 +731,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "darwin_arm64: copy fake_xcrun",
                "run": "rm -f fake_xcrun.darwin_arm64 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:darwin_arm64 //cmd/fake_xcrun $(pwd)/fake_xcrun.darwin_arm64"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "darwin_arm64: upload fake_xcrun",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -745,12 +750,12 @@
                "run": "bazel ${{ matrix.host.platform_name == 'freebsd_amd64' && 'test --test_output=errors' || 'build --@bazel_tools//tools/test:incompatible_use_default_test_toolchain=False' }} --platforms=@com_github_buildbarn_bb_storage//tools/platforms:freebsd_amd64 //..."
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "freebsd_amd64: copy bb_noop_worker",
                "run": "rm -f bb_noop_worker.freebsd_amd64 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:freebsd_amd64 //cmd/bb_noop_worker $(pwd)/bb_noop_worker.freebsd_amd64"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "freebsd_amd64: upload bb_noop_worker",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -759,12 +764,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "freebsd_amd64: copy bb_runner",
                "run": "rm -f bb_runner.freebsd_amd64 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:freebsd_amd64 //cmd/bb_runner $(pwd)/bb_runner.freebsd_amd64"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "freebsd_amd64: upload bb_runner",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -773,12 +778,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "freebsd_amd64: copy bb_scheduler",
                "run": "rm -f bb_scheduler.freebsd_amd64 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:freebsd_amd64 //cmd/bb_scheduler $(pwd)/bb_scheduler.freebsd_amd64"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "freebsd_amd64: upload bb_scheduler",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -787,12 +792,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "freebsd_amd64: copy bb_virtual_tmp",
                "run": "rm -f bb_virtual_tmp.freebsd_amd64 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:freebsd_amd64 //cmd/bb_virtual_tmp $(pwd)/bb_virtual_tmp.freebsd_amd64"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "freebsd_amd64: upload bb_virtual_tmp",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -801,12 +806,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "freebsd_amd64: copy bb_worker",
                "run": "rm -f bb_worker.freebsd_amd64 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:freebsd_amd64 //cmd/bb_worker $(pwd)/bb_worker.freebsd_amd64"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "freebsd_amd64: upload bb_worker",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -815,12 +820,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "freebsd_amd64: copy fake_python",
                "run": "rm -f fake_python.freebsd_amd64 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:freebsd_amd64 //cmd/fake_python $(pwd)/fake_python.freebsd_amd64"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "freebsd_amd64: upload fake_python",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -829,12 +834,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "freebsd_amd64: copy fake_xcrun",
                "run": "rm -f fake_xcrun.freebsd_amd64 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:freebsd_amd64 //cmd/fake_xcrun $(pwd)/fake_xcrun.freebsd_amd64"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "freebsd_amd64: upload fake_xcrun",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -848,12 +853,12 @@
                "run": "bazel ${{ matrix.host.platform_name == 'windows_amd64' && 'test --test_output=errors' || 'build --@bazel_tools//tools/test:incompatible_use_default_test_toolchain=False' }} --platforms=@com_github_buildbarn_bb_storage//tools/platforms:windows_amd64 //..."
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "windows_amd64: copy bb_noop_worker",
                "run": "rm -f bb_noop_worker.windows_amd64.exe && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:windows_amd64 //cmd/bb_noop_worker $(pwd)/bb_noop_worker.windows_amd64.exe"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "windows_amd64: upload bb_noop_worker",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -862,12 +867,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "windows_amd64: copy bb_runner",
                "run": "rm -f bb_runner.windows_amd64.exe && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:windows_amd64 //cmd/bb_runner $(pwd)/bb_runner.windows_amd64.exe"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "windows_amd64: upload bb_runner",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -876,12 +881,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "windows_amd64: copy bb_scheduler",
                "run": "rm -f bb_scheduler.windows_amd64.exe && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:windows_amd64 //cmd/bb_scheduler $(pwd)/bb_scheduler.windows_amd64.exe"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "windows_amd64: upload bb_scheduler",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -890,12 +895,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "windows_amd64: copy bb_virtual_tmp",
                "run": "rm -f bb_virtual_tmp.windows_amd64.exe && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:windows_amd64 //cmd/bb_virtual_tmp $(pwd)/bb_virtual_tmp.windows_amd64.exe"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "windows_amd64: upload bb_virtual_tmp",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -904,12 +909,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "windows_amd64: copy bb_worker",
                "run": "rm -f bb_worker.windows_amd64.exe && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:windows_amd64 //cmd/bb_worker $(pwd)/bb_worker.windows_amd64.exe"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "windows_amd64: upload bb_worker",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -918,12 +923,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "windows_amd64: copy fake_python",
                "run": "rm -f fake_python.windows_amd64.exe && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:windows_amd64 //cmd/fake_python $(pwd)/fake_python.windows_amd64.exe"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "windows_amd64: upload fake_python",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -932,12 +937,12 @@
                }
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "windows_amd64: copy fake_xcrun",
                "run": "rm -f fake_xcrun.windows_amd64.exe && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:windows_amd64 //cmd/fake_xcrun $(pwd)/fake_xcrun.windows_amd64.exe"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "windows_amd64: upload fake_xcrun",
                "uses": "actions/upload-artifact@v4",
                "with": {
@@ -959,39 +964,39 @@
                "env": {
                   "GITHUB_TOKEN": "${{ secrets.GITHUB_TOKEN }}"
                },
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "Install Docker credentials",
                "run": "echo \"${GITHUB_TOKEN}\" | docker login ghcr.io -u $ --password-stdin"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "Clean Bazel cache from previous steps",
                "run": "bazel clean"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "Push container bb_noop_worker:bb_noop_worker",
-               "run": "bazel run --stamp //cmd/bb_noop_worker:bb_noop_worker_container_push"
+               "run": "bazel run --stamp --config=sign //cmd/bb_noop_worker:bb_noop_worker_container_push"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "Push container bb_runner:bb_runner_bare",
-               "run": "bazel run --stamp //cmd/bb_runner:bb_runner_bare_container_push"
+               "run": "bazel run --stamp --config=sign //cmd/bb_runner:bb_runner_bare_container_push"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "Push container bb_runner_installer:bb_runner_installer",
-               "run": "bazel run --stamp //cmd/bb_runner_installer:bb_runner_installer_container_push"
+               "run": "bazel run --stamp --config=sign //cmd/bb_runner_installer:bb_runner_installer_container_push"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "Push container bb_scheduler:bb_scheduler",
-               "run": "bazel run --stamp //cmd/bb_scheduler:bb_scheduler_container_push"
+               "run": "bazel run --stamp --config=sign //cmd/bb_scheduler:bb_scheduler_container_push"
             },
             {
-               "if": "matrix.host.upload",
+               "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
                "name": "Push container bb_worker:bb_worker",
-               "run": "bazel run --stamp //cmd/bb_worker:bb_worker_container_push"
+               "run": "bazel run --stamp --config=sign //cmd/bb_worker:bb_worker_container_push"
             }
          ],
          "strategy": {
@@ -1043,10 +1048,16 @@
          ]
       },
       "publish": {
+         "if": "github.repository_owner == 'buildbarn'",
          "name": "publish",
          "needs": [
             "build_and_test"
          ],
+         "permissions": {
+            "attestations": "write",
+            "contents": "write",
+            "id-token": "write"
+         },
          "runs-on": "ubuntu-latest",
          "steps": [
             {
@@ -1062,8 +1073,27 @@
                }
             },
             {
+               "name": "Install syft",
+               "uses": "anchore/sbom-action/download-syft@v0",
+               "with": {
+                  "syft-version": "v1.57.2"
+               }
+            },
+            {
+               "name": "Generate SBOMs",
+               "run": "for f in assets/*; do syft scan \"file:${f}\" -o \"cyclonedx-json=${f}.cdx.json\"; done",
+               "shell": "bash"
+            },
+            {
                "name": "Calculate shasum",
                "run": "shasum -a 256 assets/* > sha256"
+            },
+            {
+               "name": "Attest build provenance",
+               "uses": "actions/attest-build-provenance@v4",
+               "with": {
+                  "subject-path": "assets/*"
+               }
             },
             {
                "name": "Set release Git user",

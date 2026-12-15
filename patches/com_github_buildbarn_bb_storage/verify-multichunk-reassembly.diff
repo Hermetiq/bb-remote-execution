@@ -169,9 +169,9 @@ diff --git pkg/cas/BUILD.bazel pkg/cas/BUILD.bazel
 +        "message_reader_test.go",
          "nested_blob_replicator_test.go",
 +        "read_blob_at_test.go",
+         "reader_putter_internal_test.go",
          "reader_putter_test.go",
          "stream_reader_test.go",
-     ],
 diff --git pkg/cas/get_bytes_test.go pkg/cas/get_bytes_test.go
 new file mode 100644
 --- /dev/null
