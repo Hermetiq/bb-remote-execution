@@ -490,6 +490,41 @@ func TestPageRankStrategyCalculatorExtremelyHighProbability(t *testing.T) {
 	)
 }
 
+// The power iteration loop must always terminate, even when
+// maximumConvergenceError is non-positive (e.g. the proto3 default of
+// 0.0 when the field is omitted, which previously caused an infinite
+// loop). This is a defense in depth on top of the validation performed
+// in NewAnalyzerFromConfiguration.
+func TestPageRankStrategyCalculatorConvergenceCap(t *testing.T) {
+	strategyCalculator := initialsizeclass.NewPageRankStrategyCalculator(5*time.Second, 0.5, 1.5, 0.0)
+	stats := map[uint32]*iscc.PerSizeClassStats{
+		1: {
+			PreviousExecutions: []*iscc.PreviousExecution{
+				{Outcome: &iscc.PreviousExecution_Succeeded{Succeeded: &durationpb.Duration{Seconds: 1}}},
+			},
+		},
+		8: {
+			PreviousExecutions: []*iscc.PreviousExecution{
+				{Outcome: &iscc.PreviousExecution_Succeeded{Succeeded: &durationpb.Duration{Seconds: 1}}},
+			},
+		},
+	}
+
+	done := make(chan []initialsizeclass.Strategy, 1)
+	go func() {
+		done <- strategyCalculator.GetStrategies(stats, []uint32{1, 2, 4, 8}, 15*time.Minute)
+	}()
+	select {
+	case strategies := <-done:
+		require.Len(t, strategies, 3)
+		for _, strategy := range strategies {
+			require.True(t, strategy.Probability >= 0.0 && strategy.Probability <= 1.0)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("GetStrategies did not terminate; power iteration appears unbounded")
+	}
+}
+
 // Due to measurement inaccuracies of execution times on workers, it may
 // be the case that stats messages contain durations that are slightly
 // out of bounds. Even in those cases should GetStrategies() and

@@ -254,3 +254,46 @@ func TestSharedBuildDirectoryCreatorSuccessForceUnstableNames(t *testing.T) {
 	baseBuildDirectory.EXPECT().Close()
 	require.NoError(t, buildDirectory1.Close())
 }
+
+func TestSharedBuildDirectoryCreatorLeftoverDirectoryForceUnstable(t *testing.T) {
+	ctrl, ctx := gomock.WithContext(context.Background(), t)
+
+	// With forceUnstableNames, a leftover numbered subdirectory from
+	// a failed Close does not wedge subsequent executions: the next
+	// execution simply uses the next sequential number.
+	baseBuildDirectoryCreator := mock.NewMockBuildDirectoryCreator(ctrl)
+	baseBuildDirectoryPath := (*path.Trace)(nil).Append(path.MustNewComponent("base-directory"))
+	actionDigest := digest.MustNewDigest("debian8", remoteexecution.DigestFunction_SHA256, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", 0)
+	var nextParallelActionID atomic.Uint64
+	buildDirectoryCreator := builder.NewSharedBuildDirectoryCreator(baseBuildDirectoryCreator, &nextParallelActionID, true)
+
+	// First execution: succeeds in subdirectory "1".
+	baseParent1 := mock.NewMockBuildDirectory(ctrl)
+	baseBuildDirectoryCreator.EXPECT().GetBuildDirectory(ctx, &actionDigest).
+		Return(baseParent1, baseBuildDirectoryPath, nil)
+	baseParent1.EXPECT().Mkdir(path.MustNewComponent("1"), os.FileMode(0o777))
+	subDirectory1 := mock.NewMockBuildDirectory(ctrl)
+	baseParent1.EXPECT().EnterBuildDirectory(path.MustNewComponent("1")).Return(subDirectory1, nil)
+	buildDirectory1, _, err := buildDirectoryCreator.GetBuildDirectory(ctx, &actionDigest)
+	require.NoError(t, err)
+
+	// Close fails: RemoveAll("1") returns an error, leaving the
+	// subdirectory behind. The error is propagated as Internal.
+	subDirectory1.EXPECT().Close()
+	baseParent1.EXPECT().RemoveAll(path.MustNewComponent("1")).Return(
+		status.Error(codes.PermissionDenied, "Directory is owned by another user"),
+	)
+	baseParent1.EXPECT().Close()
+	testutil.RequireEqualStatus(t, status.Error(codes.Internal, "Failed to remove build directory \"base-directory/1\": Directory is owned by another user"), buildDirectory1.Close())
+
+	// Second execution: despite the leftover "1" directory, the
+	// next execution is assigned "2" and succeeds — no wedge.
+	baseParent2 := mock.NewMockBuildDirectory(ctrl)
+	baseBuildDirectoryCreator.EXPECT().GetBuildDirectory(ctx, &actionDigest).
+		Return(baseParent2, baseBuildDirectoryPath, nil)
+	baseParent2.EXPECT().Mkdir(path.MustNewComponent("2"), os.FileMode(0o777))
+	subDirectory2 := mock.NewMockBuildDirectory(ctrl)
+	baseParent2.EXPECT().EnterBuildDirectory(path.MustNewComponent("2")).Return(subDirectory2, nil)
+	_, _, err = buildDirectoryCreator.GetBuildDirectory(ctx, &actionDigest)
+	require.NoError(t, err)
+}

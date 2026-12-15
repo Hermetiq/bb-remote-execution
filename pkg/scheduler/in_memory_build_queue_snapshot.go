@@ -423,9 +423,14 @@ func (bq *InMemoryBuildQueue) RestoreState(snap *schedulerstate.Snapshot) error 
 					return util.StatusWrap(err, "Invalid action digest in task snapshot")
 				}
 
+				deduplicationKey := inFlightDeduplicationKey{
+					actionDigest: actionDigest,
+					platform:     platformKey.GetPlatformString(),
+				}
 				t := &task{
 					operations:             make(map[*invocation]*operation, len(snapTask.Operations)),
 					actionDigest:           actionDigest,
+					deduplicationKey:       deduplicationKey,
 					targetID:               snapTask.TargetId,
 					currentStageStartTime:  snapTask.CurrentStageStartTime.AsTime(),
 					retryCount:             int(snapTask.RetryCount),
@@ -499,7 +504,7 @@ func (bq *InMemoryBuildQueue) RestoreState(snap *schedulerstate.Snapshot) error 
 					t.stageChangeWakeup = make(chan struct{})
 					t.initialSizeClassLearner = learner
 					if !t.desiredState.Action.GetDoNotCache() {
-						bq.inFlightDeduplicationMap[actionDigest] = t
+						bq.inFlightDeduplicationMap[deduplicationKey] = t
 					}
 					for _, o := range t.operations {
 						o.enqueue()
@@ -510,7 +515,7 @@ func (bq *InMemoryBuildQueue) RestoreState(snap *schedulerstate.Snapshot) error 
 					t.stageChangeWakeup = make(chan struct{})
 					t.initialSizeClassLearner = learner
 					if !t.desiredState.Action.GetDoNotCache() {
-						bq.inFlightDeduplicationMap[actionDigest] = t
+						bq.inFlightDeduplicationMap[deduplicationKey] = t
 					}
 					wKey := newWorkerKey(snapTask.ExecutingWorkerId)
 					workerSizeClass := snapSCQ.SizeClass

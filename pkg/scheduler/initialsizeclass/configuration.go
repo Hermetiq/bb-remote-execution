@@ -1,6 +1,8 @@
 package initialsizeclass
 
 import (
+	"math"
+
 	pb "github.com/buildbarn/bb-remote-execution/pkg/proto/configuration/scheduler"
 	"github.com/buildbarn/bb-storage/pkg/clock"
 	"github.com/buildbarn/bb-storage/pkg/random"
@@ -45,11 +47,15 @@ func NewAnalyzerFromConfiguration(configuration *pb.InitialSizeClassAnalyzerConf
 			if err := minimumExecutionTimeout.CheckValid(); err != nil {
 				return nil, util.StatusWrap(err, "Invalid minimum acceptable execution time")
 			}
+			maximumConvergenceError := pageRankConfiguration.MaximumConvergenceError
+			if math.IsNaN(maximumConvergenceError) || maximumConvergenceError <= 0.0 {
+				return nil, status.Error(codes.InvalidArgument, "Maximum convergence error must be greater than zero")
+			}
 			strategyCalculator = NewPageRankStrategyCalculator(
 				minimumExecutionTimeout.AsDuration(),
 				pageRankConfiguration.AcceptableExecutionTimeIncreaseExponent,
 				pageRankConfiguration.SmallerSizeClassExecutionTimeoutMultiplier,
-				pageRankConfiguration.MaximumConvergenceError,
+				maximumConvergenceError,
 			)
 		}
 
