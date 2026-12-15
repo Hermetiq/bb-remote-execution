@@ -57,9 +57,17 @@ go_test(
         "filtering_process_table_test.go",
         "idle_invoker_test.go",
         "system_process_table_test.go",
-    ],
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "system_process_table_linux_test.go",
+        ],
+        "@rules_go//go/platform:linux": [
+            "system_process_table_linux_test.go",
+        ],
+        "//conditions:default": [],
+    }),
+    embed = [":cleaner"],
     deps = [
-        ":cleaner",
         "//internal/mock",
         "@com_github_buildbarn_bb_storage//pkg/testutil",
         "@com_github_stretchr_testify//require",
