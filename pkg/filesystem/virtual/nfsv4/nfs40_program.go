@@ -1291,6 +1291,27 @@ func (s *compoundState) txLockInitial(args *nfsv4.Lock4args, openStateID nfs40Re
 			// bullet point 2.
 			return &nfsv4.Lock4res_default{Status: nfsv4.NFS4ERR_BAD_SEQID}
 		}
+		for _, existingLofs := range los.files {
+			if existingLofs.openOwnerFile.openedFile == oofs.openedFile {
+				// The lock-owner is already associated
+				// with the same underlying file through
+				// a different open-owner. As
+				// OpenedFilesPool.Open() returns a single
+				// shared OpenedFile per file handle, a
+				// second lock-owner file would pass the
+				// identical owner pointer into the
+				// underlying ByteRangeLockSet. The lock
+				// set would then merge duplicate locks,
+				// returning a delta of zero, while the
+				// per-lock-owner-file lockCount would keep
+				// its own independent ledger. This
+				// divergence would drive lockCount below
+				// zero on a subsequent LOCKU or CLOSE,
+				// triggering a panic. Prevent it by
+				// rejecting the operation.
+				return &nfsv4.Lock4res_default{Status: nfsv4.NFS4ERR_BAD_SEQID}
+			}
+		}
 	}
 
 	// Start a nested transaction on the lock-owner.
