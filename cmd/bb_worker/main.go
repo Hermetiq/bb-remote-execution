@@ -151,12 +151,15 @@ func main() {
 		}
 		remoteCompletedActionLoggers := make([]remoteCompletedActionLogger, 0, len(configuration.CompletedActionLoggers))
 		for _, c := range configuration.CompletedActionLoggers {
+			if c.MaximumSendQueueSize == 0 {
+				return status.Error(codes.InvalidArgument, "Maximum send queue size for completed action logger must be positive")
+			}
 			loggerQueueConnection, err := grpcClientFactory.NewClientFromConfiguration(c.Client, dependenciesGroup)
 			if err != nil {
 				return util.StatusWrap(err, "Failed to create a new gRPC client for logging completed actions")
 			}
 			client := cal_proto.NewCompletedActionLoggerClient(loggerQueueConnection)
-			logger := builder.NewRemoteCompletedActionLogger(int(c.MaximumSendQueueSize), client)
+			logger := builder.NewRemoteCompletedActionLogger(c.MaximumSendQueueSize, client)
 			instanceNamePrefix, err := digest.NewInstanceName(c.AddInstanceNamePrefix)
 			if err != nil {
 				return util.StatusWrapf(err, "Invalid instance name prefix %#v", c.AddInstanceNamePrefix)
