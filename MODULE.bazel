@@ -24,7 +24,10 @@ git_override(
 git_override(
     module_name = "com_github_buildbarn_bb_storage",
     commit = "c372524a001a93da478ac546b39c5fd12576f55a",
-    patches = ["//:patches/com_github_buildbarn_bb_storage/verify-multichunk-reassembly.diff"],
+    patches = [
+        "//:patches/com_github_buildbarn_bb_storage/verify-multichunk-reassembly.diff",
+        "//:patches/com_github_buildbarn_bb_storage/cdc-drift-fallback.diff",
+    ],
     remote = "https://github.com/buildbarn/bb-storage.git",
 )
 

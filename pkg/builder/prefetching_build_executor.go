@@ -233,6 +233,11 @@ func (dp *directoryPrefetcher) shouldPrefetch(pathHashes access.PathHashes) bool
 // NOT_FOUND error observed while prefetching a chunk is translated into
 // a FAILED_PRECONDITION error for the file as a whole, as opposed to
 // one of its chunks.
+//
+// If the lookup of the storage layout hinted at by the current CDC
+// parameters returns NOT_FOUND, a fallback to the alternate storage is
+// performed so that prefetching remains resilient to CDC parameter
+// drift between write and read time.
 func (dp *directoryPrefetcher) prefetchFile(ctx context.Context, d digest.Digest) error {
 	if d.GetSizeBytes() == 0 {
 		// No need to prefetch empty files.
@@ -243,17 +248,39 @@ func (dp *directoryPrefetcher) prefetchFile(ctx context.Context, d digest.Digest
 		return util.StatusWrap(err, "Failed to fetch CDC parameters")
 	}
 	if cas.IsSingleChunk(params, d) {
-		return re_cas.FailedPreconditionOnMissingBlob(d, dp.chunkStorage.Prefetch(ctx, d.ToSingletonSet()))
+		err := dp.chunkStorage.Prefetch(ctx, d.ToSingletonSet())
+		if err == nil || status.Code(err) != codes.NotFound {
+			return re_cas.FailedPreconditionOnMissingBlob(d, err)
+		}
+		mapping, mappingErr := dp.readInfo.ChunkMappingFetcher.FetchChunkMapping(ctx, d)
+		if mappingErr == nil {
+			return re_cas.FailedPreconditionOnMissingBlob(d, dp.prefetchChunks(ctx, d, mapping))
+		}
+		if status.Code(mappingErr) != codes.NotFound {
+			return re_cas.FailedPreconditionOnMissingBlob(d, util.StatusWrapf(mappingErr, "Failed to fetch chunk mapping for file %s", d))
+		}
+		return re_cas.FailedPreconditionOnMissingBlob(d, err)
 	}
-	mapping, err := dp.readInfo.ChunkMappingFetcher.FetchChunkMapping(ctx, d)
-	if err != nil {
-		return re_cas.FailedPreconditionOnMissingBlob(d, util.StatusWrapf(err, "Failed to fetch chunk mapping for file %s", d))
+	mapping, mappingErr := dp.readInfo.ChunkMappingFetcher.FetchChunkMapping(ctx, d)
+	if mappingErr == nil {
+		return re_cas.FailedPreconditionOnMissingBlob(d, dp.prefetchChunks(ctx, d, mapping))
 	}
+	if status.Code(mappingErr) != codes.NotFound {
+		return re_cas.FailedPreconditionOnMissingBlob(d, util.StatusWrapf(mappingErr, "Failed to fetch chunk mapping for file %s", d))
+	}
+	err = dp.chunkStorage.Prefetch(ctx, d.ToSingletonSet())
+	if err == nil || status.Code(err) != codes.NotFound {
+		return re_cas.FailedPreconditionOnMissingBlob(d, err)
+	}
+	return re_cas.FailedPreconditionOnMissingBlob(d, util.StatusWrapf(mappingErr, "Failed to fetch chunk mapping for file %s", d))
+}
+
+func (dp *directoryPrefetcher) prefetchChunks(ctx context.Context, d digest.Digest, mapping chunk.Mapping) error {
 	chunks := digest.NewSetBuilder(mapping.Length())
 	for i := range mapping.Length() {
 		chunks.Add(mapping.GetDigestAtIndex(d.GetInstanceName(), i))
 	}
-	return re_cas.FailedPreconditionOnMissingBlob(d, dp.chunkStorage.Prefetch(ctx, chunks.Build()))
+	return dp.chunkStorage.Prefetch(ctx, chunks.Build())
 }
 
 func (dp *directoryPrefetcher) prefetchRecursively(pathTrace *path.Trace, directoryPathHashes access.PathHashes, rawDirectoryDigest *remoteexecution.Digest) error {

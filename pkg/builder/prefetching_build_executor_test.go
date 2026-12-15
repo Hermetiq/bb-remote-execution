@@ -389,6 +389,8 @@ func TestPrefetchingBuildExecutor(t *testing.T) {
 			}, nil)
 		chunkStorage.EXPECT().Prefetch(gomock.Any(), fileDigest.ToSingletonSet()).
 			Return(status.Error(codes.NotFound, "Blob not found"))
+		chunkMappingFetcher.EXPECT().FetchChunkMapping(gomock.Any(), fileDigest).
+			Return(chunk.Mapping{}, status.Error(codes.NotFound, "Chunk mapping not found"))
 
 		wantStatus, err := status.New(codes.FailedPrecondition, "Failed to prefetch file \"hello.txt\": Blob not found").WithDetails(
 			&errdetails.PreconditionFailure{
@@ -547,6 +549,8 @@ func TestPrefetchingBuildExecutor(t *testing.T) {
 			}, nil)
 		chunkMappingFetcher.EXPECT().FetchChunkMapping(gomock.Any(), fileDigest).
 			Return(chunk.Mapping{}, status.Error(codes.NotFound, "Chunk mapping not found"))
+		chunkStorage.EXPECT().Prefetch(gomock.Any(), fileDigest.ToSingletonSet()).
+			Return(status.Error(codes.NotFound, "Blob not found"))
 
 		wantStatus, err := status.New(codes.FailedPrecondition, "Failed to prefetch file \"hello.txt\": Failed to fetch chunk mapping for file 3-c1df2b2b8aa945f29de62076a8f1e2d9-143-hello: Chunk mapping not found").WithDetails(
 			&errdetails.PreconditionFailure{
@@ -571,6 +575,94 @@ func TestPrefetchingBuildExecutor(t *testing.T) {
 					},
 				},
 				Status: wantStatus.Proto(),
+			},
+			buildExecutor.Execute(
+				ctx,
+				filePool,
+				baseMonitor,
+				digestFunction,
+				exampleRequest,
+				executionStateUpdates,
+			),
+		)
+	})
+
+	t.Run("CDCDriftFallback", func(t *testing.T) {
+		// When MinChunkSizeBytes changes between write and read
+		// time, prefetching should fall back to the alternate
+		// storage layout on NOT_FOUND instead of failing the
+		// action with FAILED_PRECONDITION.
+		smallChunkedFile := digest.MustNewDigest("hello", remoteexecution.DigestFunction_MD5, "8b1a9953c4611296a827abf8c47804d7", 5)
+		smallChunk1 := digest.MustNewDigest("hello", remoteexecution.DigestFunction_MD5, "5d41402abc4b2a76b9719d911017c592", 2)
+		smallChunk2 := digest.MustNewDigest("hello", remoteexecution.DigestFunction_MD5, "7d793037a0760186574b0282f2f435e7", 3)
+		smallMapping, err := chunk.NewMappingFromDigests([]digest.Digest{smallChunk1, smallChunk2}, 5, true)
+		require.NoError(t, err)
+
+		largeSingleChunkFile := digest.MustNewDigest("hello", remoteexecution.DigestFunction_MD5, "c1df2b2b8aa945f29de62076a8f1e2d9", 143)
+
+		prefetchDone := make(chan struct{})
+		baseBuildExecutor.EXPECT().Execute(
+			gomock.Any(),
+			filePool,
+			gomock.Any(),
+			digestFunction,
+			testutil.EqProto(t, exampleRequest),
+			executionStateUpdates,
+		).DoAndReturn(func(ctx context.Context, filePool pool.FilePool, monitor access.UnreadDirectoryMonitor, digestFunction digest.Function, request *remoteworker.DesiredState_Executing, executionStateUpdates chan<- *remoteworker.CurrentState_Executing) *remoteexecution.ExecuteResponse {
+			<-prefetchDone
+			return &remoteexecution.ExecuteResponse{
+				Result: &remoteexecution.ActionResult{
+					ExecutionMetadata: &remoteexecution.ExecutedActionMetadata{},
+				},
+			}
+		})
+		fileSystemAccessCache.EXPECT().Get(gomock.Any(), exampleReducedActionDigest).
+			Return(&fsac.FileSystemAccessProfile{
+				BloomFilter:              []byte{0xff},
+				BloomFilterHashFunctions: 1,
+			}, nil)
+		directoryFetcher.EXPECT().GetDirectory(gomock.Any(), digest.MustNewDigest("hello", remoteexecution.DigestFunction_MD5, "095afbd64b6358665546558583c64d38", 456)).
+			Return(&remoteexecution.Directory{
+				Files: []*remoteexecution.FileNode{
+					{
+						Name:   "small_was_chunked.txt",
+						Digest: smallChunkedFile.GetProto(),
+					},
+					{
+						Name:   "large_was_single_chunk.txt",
+						Digest: largeSingleChunkFile.GetProto(),
+					},
+				},
+			}, nil)
+
+		// Direction 1: smallChunkedFile (5B < 128B) misses in CS
+		// and succeeds via CMS + chunk prefetch.
+		chunkStorage.EXPECT().Prefetch(gomock.Any(), smallChunkedFile.ToSingletonSet()).
+			Return(status.Error(codes.NotFound, "Single chunk not found"))
+		chunkMappingFetcher.EXPECT().FetchChunkMapping(gomock.Any(), smallChunkedFile).
+			Return(smallMapping, nil)
+		chunkStorage.EXPECT().Prefetch(gomock.Any(), digest.GetUnion([]digest.Set{smallChunk1.ToSingletonSet(), smallChunk2.ToSingletonSet()})).
+			Return(nil)
+
+		// Direction 2: largeSingleChunkFile (143B >= 128B) misses
+		// in CMS and succeeds via single-chunk CS prefetch.
+		chunkMappingFetcher.EXPECT().FetchChunkMapping(gomock.Any(), largeSingleChunkFile).
+			Return(chunk.Mapping{}, status.Error(codes.NotFound, "Chunk mapping not found"))
+		chunkStorage.EXPECT().Prefetch(gomock.Any(), largeSingleChunkFile.ToSingletonSet()).
+			DoAndReturn(func(ctx context.Context, digests digest.Set) error {
+				close(prefetchDone)
+				return nil
+			})
+		fileSystemAccessCache.EXPECT().Put(gomock.Any(), exampleReducedActionDigest, gomock.Any()).Return(nil)
+
+		testutil.RequireEqualProto(
+			t,
+			&remoteexecution.ExecuteResponse{
+				Result: &remoteexecution.ActionResult{
+					ExecutionMetadata: &remoteexecution.ExecutedActionMetadata{
+						AuxiliaryMetadata: []*anypb.Any{defaultInputRootResourceUsage},
+					},
+				},
 			},
 			buildExecutor.Execute(
 				ctx,
