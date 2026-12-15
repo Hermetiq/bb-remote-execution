@@ -172,8 +172,8 @@ func TestNFSv4ServeConnections_AppliesBackoffOnPersistentAcceptErrors(t *testing
 // RPCv2 NULL CALL for an unregistered program; the server must accept
 // the connection, dispatch it through HandleConnection, and reply with
 // PROG_UNAVAIL. This confirms the happy path still serves real
-// connections end-to-end (G6) and that closing the listener terminates
-// the loop cleanly without panic (G1, G4).
+// connections end-to-end and that closing the listener terminates
+// the loop cleanly without panic.
 func TestNFSv4ServeConnections_RealRPCServerEndToEnd(t *testing.T) {
 	sock, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
