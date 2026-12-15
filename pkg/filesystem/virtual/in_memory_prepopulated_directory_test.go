@@ -1903,10 +1903,14 @@ func TestInMemoryPrepopulatedDirectoryCaseInsensitiveCollidingChildrenLazy(t *te
 	// AnyTimes: getContents() keeps initialContentsFetcher set on
 	// failure, so subsequent accesses re-trigger FetchContents and keep
 	// surfacing the error instead of silently exposing an empty dir.
+	// Each failed attempt must also Unlink() the fetched leaves so
+	// handles do not leak.
 	initialContentsFetcher.EXPECT().FetchContents(gomock.Any()).Return(map[path.Component]virtual.InitialChild{
 		path.MustNewComponent("Foo"): virtual.InitialChild{}.FromLeaf(leaf1),
 		path.MustNewComponent("foo"): virtual.InitialChild{}.FromLeaf(leaf2),
-	}, nil).AnyTimes()
+	}, nil).Times(2)
+	leaf1.EXPECT().Unlink().Times(2)
+	leaf2.EXPECT().Unlink().Times(2)
 
 	// The first access must surface EEXIST instead of panicking.
 	entries, err := childDirectory.ReadDir()

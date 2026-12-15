@@ -326,12 +326,15 @@ func (i *inMemoryPrepopulatedDirectory) getContents() (*inMemoryDirectoryContent
 		}
 		i.contents.initialize()
 		if err := i.contents.createChildren(i.subtree, children); err != nil {
-			// Leave initialContentsFetcher set so that subsequent
-			// accesses keep surfacing the error, instead of
-			// silently exposing an empty directory. As
-			// createChildren() detects collisions prior to
-			// attaching anything, the directory is empty at
-			// this point.
+			// Release ownership of any fetched leaves that could
+			// not be attached, and leave initialContentsFetcher set
+			// so that subsequent accesses keep surfacing the error
+			// instead of silently exposing an empty directory.
+			for _, child := range children {
+				if _, leaf := child.GetPair(); leaf != nil {
+					leaf.Unlink()
+				}
+			}
 			return nil, err
 		}
 		i.initialContentsFetcher = nil
