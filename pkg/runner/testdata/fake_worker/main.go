@@ -9,6 +9,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -35,7 +36,7 @@ func main() {
 func run(mode string) error {
 	workerID := uuid.NewString()
 	switch mode {
-	case "echo", "proto", "wait", "exit", "exit-259", "truncated", "invalid-length", "oversized":
+	case "echo", "burn-cpu", "proto", "wait", "exit", "exit-259", "truncated", "invalid-length", "oversized":
 	case "exit-idle":
 		return nil
 	case "exit-startup":
@@ -59,6 +60,15 @@ func run(mode string) error {
 		}
 		response := append(fmt.Appendf(nil, "%s:%d:", workerID, requestIndex), request...)
 		switch mode {
+		case "burn-cpu":
+			// The request contains the number of milliseconds of CPU
+			// time to consume.
+			milliseconds, err := strconv.Atoi(string(request))
+			if err != nil {
+				return err
+			}
+			for start := time.Now(); time.Since(start) < time.Duration(milliseconds)*time.Millisecond; {
+			}
 		case "proto":
 			workRequest := &worker_pb.WorkRequest{}
 			if err := proto.Unmarshal(request, workRequest); err != nil {

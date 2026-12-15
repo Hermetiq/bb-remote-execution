@@ -17,12 +17,20 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/anypb"
+	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 type persistentRunnerSession struct {
 	process *PersistentWorkerProcess
 	logExit func()
+	// Expiration of the session's lease. These are only set if the
+	// runner uses leases. The timer is not stopped while the session
+	// is busy or gets renewed. It is rescheduled when it fires early.
+	leaseTimer      *time.Timer
+	leaseExpiration time.Time
+
 	busy    bool
 	closing bool
 	done    chan struct{}
@@ -36,6 +44,7 @@ type PersistentRunner struct {
 	lifetimeContext              context.Context
 	cancel                       context.CancelFunc
 	maximumWorkResponseSizeBytes uint64
+	sessionLeaseDuration         time.Duration
 	idleInvoker                  *cleaner.IdleInvoker
 	lock                         sync.Mutex
 	sessions                     map[string]*persistentRunnerSession
@@ -54,7 +63,11 @@ type PersistentRunner struct {
 // the runner before closing the directory. When provided, idleInvoker
 // must also be used by ordinary execution on this runner. Each session
 // holds a reference until its process has been reaped.
-func NewPersistentRunner(ctx context.Context, buildDirectory filesystem.Directory, buildDirectoryPath *path.Builder, commandCreator CommandCreator, setTmpdirEnvironmentVariable bool, maximumWorkResponseSizeBytes uint64, idleInvoker *cleaner.IdleInvoker) *PersistentRunner {
+//
+// If sessionLeaseDuration is positive, sessions that are neither used nor
+// renewed for that amount of time are closed. This cleans up compilers
+// whose bb_worker disappeared without closing its sessions.
+func NewPersistentRunner(ctx context.Context, buildDirectory filesystem.Directory, buildDirectoryPath *path.Builder, commandCreator CommandCreator, setTmpdirEnvironmentVariable bool, maximumWorkResponseSizeBytes uint64, sessionLeaseDuration time.Duration, idleInvoker *cleaner.IdleInvoker) *PersistentRunner {
 	lifetimeContext, cancel := context.WithCancel(ctx)
 	server := &PersistentRunner{
 		localRunner: &localRunner{
@@ -66,6 +79,7 @@ func NewPersistentRunner(ctx context.Context, buildDirectory filesystem.Director
 		lifetimeContext:              lifetimeContext,
 		cancel:                       cancel,
 		maximumWorkResponseSizeBytes: maximumWorkResponseSizeBytes,
+		sessionLeaseDuration:         sessionLeaseDuration,
 		idleInvoker:                  idleInvoker,
 		sessions:                     map[string]*persistentRunnerSession{},
 	}
@@ -184,6 +198,14 @@ func (server *PersistentRunner) CreateSession(ctx context.Context, request *runn
 	}
 	server.sessions[sessionID.String()] = session
 	retained = true
+	response = &runner_pb.CreateSessionResponse{SessionId: sessionID.String()}
+	if server.sessionLeaseDuration > 0 {
+		session.leaseExpiration = time.Now().Add(server.sessionLeaseDuration)
+		session.leaseTimer = time.AfterFunc(server.sessionLeaseDuration, func() {
+			server.closeSessionIfExpired(sessionID.String(), session)
+		})
+		response.LeaseDuration = durationpb.New(server.sessionLeaseDuration)
+	}
 	server.operations.Add(1)
 	go func() {
 		defer server.operations.Done()
@@ -198,11 +220,68 @@ func (server *PersistentRunner) CreateSession(ctx context.Context, request *runn
 		session.err = server.releaseCleaner()
 		server.lock.Lock()
 		delete(server.sessions, sessionID.String())
+		if session.leaseTimer != nil {
+			session.leaseTimer.Stop()
+		}
 		server.closeError = errors.Join(server.closeError, session.err)
 		server.lock.Unlock()
 		close(session.done)
 	}()
-	return &runner_pb.CreateSessionResponse{SessionId: sessionID.String()}, nil
+	return response, nil
+}
+
+// closeSessionIfExpired is called when a session's lease may have
+// expired. The timer isn't updated when leases are extended, meaning that
+// it needs to be rescheduled if the session has been used or renewed.
+func (server *PersistentRunner) closeSessionIfExpired(sessionID string, session *persistentRunnerSession) {
+	server.lock.Lock()
+	if server.closed || session.closing || server.sessions[sessionID] != session {
+		server.lock.Unlock()
+		return
+	}
+	remaining := time.Until(session.leaseExpiration)
+	if session.busy {
+		remaining = server.sessionLeaseDuration
+	}
+	if remaining > 0 {
+		session.leaseTimer.Reset(remaining)
+		server.lock.Unlock()
+		return
+	}
+	session.closing = true
+	server.lock.Unlock()
+
+	log.Printf("Closing persistent worker session %s, as its lease has expired", sessionID)
+	if err := session.process.Close(); err != nil {
+		log.Printf("Failed to close persistent worker session %s: %s", sessionID, err)
+	}
+}
+
+// renewLease extends the lease of a session. The runner's lock must be
+// held by the caller.
+func (server *PersistentRunner) renewLease(session *persistentRunnerSession) {
+	if server.sessionLeaseDuration > 0 {
+		session.leaseExpiration = time.Now().Add(server.sessionLeaseDuration)
+	}
+}
+
+// RenewSession extends the lease of a session, so that its compiler
+// remains available while no requests are sent to it.
+func (server *PersistentRunner) RenewSession(ctx context.Context, request *runner_pb.SessionRequest) (*emptypb.Empty, error) {
+	if request.GetSessionId() == "" {
+		return nil, status.Error(codes.InvalidArgument, "Missing session ID")
+	}
+	server.lock.Lock()
+	defer server.lock.Unlock()
+	if server.closed {
+		return nil, status.Error(codes.Unavailable, "Persistent runner is shutting down")
+	}
+	session := server.sessions[request.SessionId]
+	if session == nil || session.closing {
+		return nil, status.Error(codes.NotFound, "Persistent worker session does not exist")
+	}
+	server.renewLease(session)
+	return &emptypb.Empty{}, nil
 }
 
 func confirmedSessionCreationFailure(err error) error {
@@ -255,6 +334,9 @@ func (server *PersistentRunner) readStderrTail(logPath string) ([]byte, error) {
 // payloads with a session's compiler. Concurrent requests to the same
 // session are rejected rather than queued. Cancelling an in-flight
 // exchange or encountering a framing or I/O error terminates the compiler.
+//
+// NOT_FOUND is returned only if nothing was sent to the compiler, because
+// the session does not exist or its process has already exited.
 func (server *PersistentRunner) ExecuteInPersistentWorker(ctx context.Context, request *runner_pb.ExecuteInPersistentWorkerRequest) (*runner_pb.ExecuteInPersistentWorkerResponse, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, status.FromContextError(err).Err()
@@ -276,14 +358,23 @@ func (server *PersistentRunner) ExecuteInPersistentWorker(ctx context.Context, r
 		server.lock.Unlock()
 		return nil, status.Error(codes.FailedPrecondition, "Persistent worker session is already executing")
 	}
+	select {
+	case <-session.process.Done():
+		// The process exited, but the session hasn't been removed yet.
+		server.lock.Unlock()
+		return nil, status.Error(codes.NotFound, "Persistent worker process has already exited")
+	default:
+	}
 	session.busy = true
 	server.lock.Unlock()
 	defer func() {
 		server.lock.Lock()
 		session.busy = false
+		server.renewLease(session)
 		server.lock.Unlock()
 	}()
 
+	getResourceUsage := measurePersistentWorkerResourceUsage(session.process.command.Process.Pid)
 	response, err := session.process.Execute(ctx, request.SerializedWorkRequest)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -296,7 +387,15 @@ func (server *PersistentRunner) ExecuteInPersistentWorker(ctx context.Context, r
 		}
 		return nil, util.StatusWrapWithCode(err, codes.Unavailable, "Persistent worker exchange failed")
 	}
-	return &runner_pb.ExecuteInPersistentWorkerResponse{SerializedWorkResponse: response}, nil
+	executeResponse := &runner_pb.ExecuteInPersistentWorkerResponse{SerializedWorkResponse: response}
+	if resourceUsage := getResourceUsage(); resourceUsage != nil {
+		// Failing to report resource usage must not discard the
+		// results of a request that completed successfully.
+		if message, err := anypb.New(resourceUsage); err == nil {
+			executeResponse.ResourceUsage = append(executeResponse.ResourceUsage, message)
+		}
+	}
+	return executeResponse, nil
 }
 
 // CloseSession terminates and reaps a session's compiler, interrupting

@@ -23,6 +23,7 @@ const (
 	PersistentRunner_CheckReadiness_FullMethodName            = "/buildbarn.runner.PersistentRunner/CheckReadiness"
 	PersistentRunner_CreateSession_FullMethodName             = "/buildbarn.runner.PersistentRunner/CreateSession"
 	PersistentRunner_ExecuteInPersistentWorker_FullMethodName = "/buildbarn.runner.PersistentRunner/ExecuteInPersistentWorker"
+	PersistentRunner_RenewSession_FullMethodName              = "/buildbarn.runner.PersistentRunner/RenewSession"
 	PersistentRunner_CloseSession_FullMethodName              = "/buildbarn.runner.PersistentRunner/CloseSession"
 )
 
@@ -33,6 +34,7 @@ type PersistentRunnerClient interface {
 	CheckReadiness(ctx context.Context, in *CheckReadinessRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
 	CreateSession(ctx context.Context, in *CreateSessionRequest, opts ...grpc.CallOption) (*CreateSessionResponse, error)
 	ExecuteInPersistentWorker(ctx context.Context, in *ExecuteInPersistentWorkerRequest, opts ...grpc.CallOption) (*ExecuteInPersistentWorkerResponse, error)
+	RenewSession(ctx context.Context, in *SessionRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
 	CloseSession(ctx context.Context, in *SessionRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
 }
 
@@ -74,6 +76,16 @@ func (c *persistentRunnerClient) ExecuteInPersistentWorker(ctx context.Context, 
 	return out, nil
 }
 
+func (c *persistentRunnerClient) RenewSession(ctx context.Context, in *SessionRequest, opts ...grpc.CallOption) (*emptypb.Empty, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(emptypb.Empty)
+	err := c.cc.Invoke(ctx, PersistentRunner_RenewSession_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *persistentRunnerClient) CloseSession(ctx context.Context, in *SessionRequest, opts ...grpc.CallOption) (*emptypb.Empty, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(emptypb.Empty)
@@ -91,6 +103,7 @@ type PersistentRunnerServer interface {
 	CheckReadiness(context.Context, *CheckReadinessRequest) (*emptypb.Empty, error)
 	CreateSession(context.Context, *CreateSessionRequest) (*CreateSessionResponse, error)
 	ExecuteInPersistentWorker(context.Context, *ExecuteInPersistentWorkerRequest) (*ExecuteInPersistentWorkerResponse, error)
+	RenewSession(context.Context, *SessionRequest) (*emptypb.Empty, error)
 	CloseSession(context.Context, *SessionRequest) (*emptypb.Empty, error)
 }
 
@@ -109,6 +122,9 @@ func (UnimplementedPersistentRunnerServer) CreateSession(context.Context, *Creat
 }
 func (UnimplementedPersistentRunnerServer) ExecuteInPersistentWorker(context.Context, *ExecuteInPersistentWorkerRequest) (*ExecuteInPersistentWorkerResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ExecuteInPersistentWorker not implemented")
+}
+func (UnimplementedPersistentRunnerServer) RenewSession(context.Context, *SessionRequest) (*emptypb.Empty, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method RenewSession not implemented")
 }
 func (UnimplementedPersistentRunnerServer) CloseSession(context.Context, *SessionRequest) (*emptypb.Empty, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method CloseSession not implemented")
@@ -187,6 +203,24 @@ func _PersistentRunner_ExecuteInPersistentWorker_Handler(srv interface{}, ctx co
 	return interceptor(ctx, in, info, handler)
 }
 
+func _PersistentRunner_RenewSession_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SessionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PersistentRunnerServer).RenewSession(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: PersistentRunner_RenewSession_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PersistentRunnerServer).RenewSession(ctx, req.(*SessionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _PersistentRunner_CloseSession_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(SessionRequest)
 	if err := dec(in); err != nil {
@@ -223,6 +257,10 @@ var PersistentRunner_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ExecuteInPersistentWorker",
 			Handler:    _PersistentRunner_ExecuteInPersistentWorker_Handler,
+		},
+		{
+			MethodName: "RenewSession",
+			Handler:    _PersistentRunner_RenewSession_Handler,
 		},
 		{
 			MethodName: "CloseSession",

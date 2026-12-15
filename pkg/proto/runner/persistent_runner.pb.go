@@ -10,6 +10,7 @@ import (
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	anypb "google.golang.org/protobuf/types/known/anypb"
+	durationpb "google.golang.org/protobuf/types/known/durationpb"
 	emptypb "google.golang.org/protobuf/types/known/emptypb"
 	reflect "reflect"
 	sync "sync"
@@ -118,6 +119,7 @@ func (x *CreateSessionRequest) GetServerLogsDirectory() string {
 type CreateSessionResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	SessionId     string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	LeaseDuration *durationpb.Duration   `protobuf:"bytes,2,opt,name=lease_duration,json=leaseDuration,proto3" json:"lease_duration,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -157,6 +159,13 @@ func (x *CreateSessionResponse) GetSessionId() string {
 		return x.SessionId
 	}
 	return ""
+}
+
+func (x *CreateSessionResponse) GetLeaseDuration() *durationpb.Duration {
+	if x != nil {
+		return x.LeaseDuration
+	}
+	return nil
 }
 
 type CreateSessionFailure struct {
@@ -347,7 +356,7 @@ var File_github_com_buildbarn_bb_remote_execution_pkg_proto_runner_persistent_ru
 
 const file_github_com_buildbarn_bb_remote_execution_pkg_proto_runner_persistent_runner_proto_rawDesc = "" +
 	"\n" +
-	"Qgithub.com/buildbarn/bb-remote-execution/pkg/proto/runner/persistent_runner.proto\x12\x10buildbarn.runner\x1aFgithub.com/buildbarn/bb-remote-execution/pkg/proto/runner/runner.proto\x1a\x19google/protobuf/any.proto\x1a\x1bgoogle/protobuf/empty.proto\"\xe8\x03\n" +
+	"Qgithub.com/buildbarn/bb-remote-execution/pkg/proto/runner/persistent_runner.proto\x12\x10buildbarn.runner\x1aFgithub.com/buildbarn/bb-remote-execution/pkg/proto/runner/runner.proto\x1a\x19google/protobuf/any.proto\x1a\x1egoogle/protobuf/duration.proto\x1a\x1bgoogle/protobuf/empty.proto\"\xe8\x03\n" +
 	"\x14CreateSessionRequest\x12\x1c\n" +
 	"\targuments\x18\x01 \x03(\tR\targuments\x12u\n" +
 	"\x15environment_variables\x18\x02 \x03(\v2@.buildbarn.runner.CreateSessionRequest.EnvironmentVariablesEntryR\x14environmentVariables\x12+\n" +
@@ -358,10 +367,11 @@ const file_github_com_buildbarn_bb_remote_execution_pkg_proto_runner_persistent_
 	"\x15server_logs_directory\x18\a \x01(\tR\x13serverLogsDirectory\x1aG\n" +
 	"\x19EnvironmentVariablesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"6\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"x\n" +
 	"\x15CreateSessionResponse\x12\x1d\n" +
 	"\n" +
-	"session_id\x18\x01 \x01(\tR\tsessionId\"\x16\n" +
+	"session_id\x18\x01 \x01(\tR\tsessionId\x12@\n" +
+	"\x0elease_duration\x18\x02 \x01(\v2\x19.google.protobuf.DurationR\rleaseDuration\"\x16\n" +
 	"\x14CreateSessionFailure\"/\n" +
 	"\x0eSessionRequest\x12\x1d\n" +
 	"\n" +
@@ -372,11 +382,12 @@ const file_github_com_buildbarn_bb_remote_execution_pkg_proto_runner_persistent_
 	"\x17serialized_work_request\x18\x02 \x01(\fR\x15serializedWorkRequest\"\x9a\x01\n" +
 	"!ExecuteInPersistentWorkerResponse\x128\n" +
 	"\x18serialized_work_response\x18\x01 \x01(\fR\x16serializedWorkResponse\x12;\n" +
-	"\x0eresource_usage\x18\x02 \x03(\v2\x14.google.protobuf.AnyR\rresourceUsage2\x98\x03\n" +
+	"\x0eresource_usage\x18\x02 \x03(\v2\x14.google.protobuf.AnyR\rresourceUsage2\xe2\x03\n" +
 	"\x10PersistentRunner\x12Q\n" +
 	"\x0eCheckReadiness\x12'.buildbarn.runner.CheckReadinessRequest\x1a\x16.google.protobuf.Empty\x12`\n" +
 	"\rCreateSession\x12&.buildbarn.runner.CreateSessionRequest\x1a'.buildbarn.runner.CreateSessionResponse\x12\x84\x01\n" +
 	"\x19ExecuteInPersistentWorker\x122.buildbarn.runner.ExecuteInPersistentWorkerRequest\x1a3.buildbarn.runner.ExecuteInPersistentWorkerResponse\x12H\n" +
+	"\fRenewSession\x12 .buildbarn.runner.SessionRequest\x1a\x16.google.protobuf.Empty\x12H\n" +
 	"\fCloseSession\x12 .buildbarn.runner.SessionRequest\x1a\x16.google.protobuf.EmptyB;Z9github.com/buildbarn/bb-remote-execution/pkg/proto/runnerb\x06proto3"
 
 var (
@@ -400,26 +411,30 @@ var file_github_com_buildbarn_bb_remote_execution_pkg_proto_runner_persistent_ru
 	(*ExecuteInPersistentWorkerRequest)(nil),  // 4: buildbarn.runner.ExecuteInPersistentWorkerRequest
 	(*ExecuteInPersistentWorkerResponse)(nil), // 5: buildbarn.runner.ExecuteInPersistentWorkerResponse
 	nil,                           // 6: buildbarn.runner.CreateSessionRequest.EnvironmentVariablesEntry
-	(*anypb.Any)(nil),             // 7: google.protobuf.Any
-	(*CheckReadinessRequest)(nil), // 8: buildbarn.runner.CheckReadinessRequest
-	(*emptypb.Empty)(nil),         // 9: google.protobuf.Empty
+	(*durationpb.Duration)(nil),   // 7: google.protobuf.Duration
+	(*anypb.Any)(nil),             // 8: google.protobuf.Any
+	(*CheckReadinessRequest)(nil), // 9: buildbarn.runner.CheckReadinessRequest
+	(*emptypb.Empty)(nil),         // 10: google.protobuf.Empty
 }
 var file_github_com_buildbarn_bb_remote_execution_pkg_proto_runner_persistent_runner_proto_depIdxs = []int32{
-	6, // 0: buildbarn.runner.CreateSessionRequest.environment_variables:type_name -> buildbarn.runner.CreateSessionRequest.EnvironmentVariablesEntry
-	7, // 1: buildbarn.runner.ExecuteInPersistentWorkerResponse.resource_usage:type_name -> google.protobuf.Any
-	8, // 2: buildbarn.runner.PersistentRunner.CheckReadiness:input_type -> buildbarn.runner.CheckReadinessRequest
-	0, // 3: buildbarn.runner.PersistentRunner.CreateSession:input_type -> buildbarn.runner.CreateSessionRequest
-	4, // 4: buildbarn.runner.PersistentRunner.ExecuteInPersistentWorker:input_type -> buildbarn.runner.ExecuteInPersistentWorkerRequest
-	3, // 5: buildbarn.runner.PersistentRunner.CloseSession:input_type -> buildbarn.runner.SessionRequest
-	9, // 6: buildbarn.runner.PersistentRunner.CheckReadiness:output_type -> google.protobuf.Empty
-	1, // 7: buildbarn.runner.PersistentRunner.CreateSession:output_type -> buildbarn.runner.CreateSessionResponse
-	5, // 8: buildbarn.runner.PersistentRunner.ExecuteInPersistentWorker:output_type -> buildbarn.runner.ExecuteInPersistentWorkerResponse
-	9, // 9: buildbarn.runner.PersistentRunner.CloseSession:output_type -> google.protobuf.Empty
-	6, // [6:10] is the sub-list for method output_type
-	2, // [2:6] is the sub-list for method input_type
-	2, // [2:2] is the sub-list for extension type_name
-	2, // [2:2] is the sub-list for extension extendee
-	0, // [0:2] is the sub-list for field type_name
+	6,  // 0: buildbarn.runner.CreateSessionRequest.environment_variables:type_name -> buildbarn.runner.CreateSessionRequest.EnvironmentVariablesEntry
+	7,  // 1: buildbarn.runner.CreateSessionResponse.lease_duration:type_name -> google.protobuf.Duration
+	8,  // 2: buildbarn.runner.ExecuteInPersistentWorkerResponse.resource_usage:type_name -> google.protobuf.Any
+	9,  // 3: buildbarn.runner.PersistentRunner.CheckReadiness:input_type -> buildbarn.runner.CheckReadinessRequest
+	0,  // 4: buildbarn.runner.PersistentRunner.CreateSession:input_type -> buildbarn.runner.CreateSessionRequest
+	4,  // 5: buildbarn.runner.PersistentRunner.ExecuteInPersistentWorker:input_type -> buildbarn.runner.ExecuteInPersistentWorkerRequest
+	3,  // 6: buildbarn.runner.PersistentRunner.RenewSession:input_type -> buildbarn.runner.SessionRequest
+	3,  // 7: buildbarn.runner.PersistentRunner.CloseSession:input_type -> buildbarn.runner.SessionRequest
+	10, // 8: buildbarn.runner.PersistentRunner.CheckReadiness:output_type -> google.protobuf.Empty
+	1,  // 9: buildbarn.runner.PersistentRunner.CreateSession:output_type -> buildbarn.runner.CreateSessionResponse
+	5,  // 10: buildbarn.runner.PersistentRunner.ExecuteInPersistentWorker:output_type -> buildbarn.runner.ExecuteInPersistentWorkerResponse
+	10, // 11: buildbarn.runner.PersistentRunner.RenewSession:output_type -> google.protobuf.Empty
+	10, // 12: buildbarn.runner.PersistentRunner.CloseSession:output_type -> google.protobuf.Empty
+	8,  // [8:13] is the sub-list for method output_type
+	3,  // [3:8] is the sub-list for method input_type
+	3,  // [3:3] is the sub-list for extension type_name
+	3,  // [3:3] is the sub-list for extension extendee
+	0,  // [0:3] is the sub-list for field type_name
 }
 
 func init() {

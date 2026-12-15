@@ -4,6 +4,7 @@ package buildbarn.runner;
 
 import "github.com/buildbarn/bb-remote-execution/pkg/proto/runner/runner.proto";
 import "google/protobuf/any.proto";
+import "google/protobuf/duration.proto";
 import "google/protobuf/empty.proto";
 
 option go_package = "github.com/buildbarn/bb-remote-execution/pkg/proto/runner";
@@ -13,11 +14,19 @@ option go_package = "github.com/buildbarn/bb-remote-execution/pkg/proto/runner";
 service PersistentRunner {
   rpc CheckReadiness(CheckReadinessRequest) returns (google.protobuf.Empty);
   rpc CreateSession(CreateSessionRequest) returns (CreateSessionResponse);
+
+  // Runs one request in a session. NOT_FOUND is returned only if the
+  // session does not exist or its process has already exited, and nothing
+  // was sent to it. The caller may then create a new session and send the
+  // same request again. Any other error may occur after the request was
+  // sent.
   rpc ExecuteInPersistentWorker(ExecuteInPersistentWorkerRequest)
       returns (ExecuteInPersistentWorkerResponse);
-  rpc CloseSession(SessionRequest) returns (google.protobuf.Empty);
 
-  // TODO: Define RenewSession so orphaned workers are cleaned up.
+  // Extends the lease of a session. NOT_FOUND is returned if the session no
+  // longer exists.
+  rpc RenewSession(SessionRequest) returns (google.protobuf.Empty);
+  rpc CloseSession(SessionRequest) returns (google.protobuf.Empty);
 }
 
 message CreateSessionRequest {
@@ -32,6 +41,11 @@ message CreateSessionRequest {
 
 message CreateSessionResponse {
   string session_id = 1;
+
+  // If set, the runner closes the session when this much time passes without
+  // the session executing a request or being renewed through RenewSession.
+  // If not set, the session remains until it is closed explicitly.
+  google.protobuf.Duration lease_duration = 2;
 }
 
 // Error detail attached to a failed CreateSession response only when no
@@ -54,5 +68,8 @@ message ExecuteInPersistentWorkerRequest {
 message ExecuteInPersistentWorkerResponse {
   // WorkResponse from the compiler, without the varint length prefix.
   bytes serialized_work_response = 1;
+
+  // Resources used by the worker process while it ran this request. Empty on
+  // platforms where this cannot be measured.
   repeated google.protobuf.Any resource_usage = 2;
 }

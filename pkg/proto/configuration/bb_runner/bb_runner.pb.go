@@ -12,6 +12,7 @@ import (
 	grpc "github.com/buildbarn/bb-storage/pkg/proto/configuration/grpc"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
+	durationpb "google.golang.org/protobuf/types/known/durationpb"
 	reflect "reflect"
 	sync "sync"
 	unsafe "unsafe"
@@ -175,6 +176,7 @@ func (x *ApplicationConfiguration) GetPersistentWorkers() *PersistentWorkersConf
 type PersistentWorkersConfiguration struct {
 	state                        protoimpl.MessageState `protogen:"open.v1"`
 	MaximumWorkResponseSizeBytes uint64                 `protobuf:"varint,1,opt,name=maximum_work_response_size_bytes,json=maximumWorkResponseSizeBytes,proto3" json:"maximum_work_response_size_bytes,omitempty"`
+	SessionLeaseDuration         *durationpb.Duration   `protobuf:"bytes,2,opt,name=session_lease_duration,json=sessionLeaseDuration,proto3" json:"session_lease_duration,omitempty"`
 	unknownFields                protoimpl.UnknownFields
 	sizeCache                    protoimpl.SizeCache
 }
@@ -216,11 +218,18 @@ func (x *PersistentWorkersConfiguration) GetMaximumWorkResponseSizeBytes() uint6
 	return 0
 }
 
+func (x *PersistentWorkersConfiguration) GetSessionLeaseDuration() *durationpb.Duration {
+	if x != nil {
+		return x.SessionLeaseDuration
+	}
+	return nil
+}
+
 var File_github_com_buildbarn_bb_remote_execution_pkg_proto_configuration_bb_runner_bb_runner_proto protoreflect.FileDescriptor
 
 const file_github_com_buildbarn_bb_remote_execution_pkg_proto_configuration_bb_runner_bb_runner_proto_rawDesc = "" +
 	"\n" +
-	"Zgithub.com/buildbarn/bb-remote-execution/pkg/proto/configuration/bb_runner/bb_runner.proto\x12!buildbarn.configuration.bb_runner\x1a^github.com/buildbarn/bb-remote-execution/pkg/proto/configuration/credentials/credentials.proto\x1aKgithub.com/buildbarn/bb-storage/pkg/proto/configuration/global/global.proto\x1aGgithub.com/buildbarn/bb-storage/pkg/proto/configuration/grpc/grpc.proto\"\xe5\t\n" +
+	"Zgithub.com/buildbarn/bb-remote-execution/pkg/proto/configuration/bb_runner/bb_runner.proto\x12!buildbarn.configuration.bb_runner\x1a^github.com/buildbarn/bb-remote-execution/pkg/proto/configuration/credentials/credentials.proto\x1aKgithub.com/buildbarn/bb-storage/pkg/proto/configuration/global/global.proto\x1aGgithub.com/buildbarn/bb-storage/pkg/proto/configuration/grpc/grpc.proto\x1a\x1egoogle/protobuf/duration.proto\"\xe5\t\n" +
 	"\x18ApplicationConfiguration\x120\n" +
 	"\x14build_directory_path\x18\x01 \x01(\tR\x12buildDirectoryPath\x12T\n" +
 	"\fgrpc_servers\x18\x02 \x03(\v21.buildbarn.configuration.grpc.ServerConfigurationR\vgrpcServers\x12>\n" +
@@ -240,9 +249,10 @@ const file_github_com_buildbarn_bb_remote_execution_pkg_proto_configuration_bb_r
 	"#AppleXcodeDeveloperDirectoriesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\t\x10\n" +
-	"\"h\n" +
+	"\"\xb9\x01\n" +
 	"\x1ePersistentWorkersConfiguration\x12F\n" +
-	" maximum_work_response_size_bytes\x18\x01 \x01(\x04R\x1cmaximumWorkResponseSizeBytesBLZJgithub.com/buildbarn/bb-remote-execution/pkg/proto/configuration/bb_runnerb\x06proto3"
+	" maximum_work_response_size_bytes\x18\x01 \x01(\x04R\x1cmaximumWorkResponseSizeBytes\x12O\n" +
+	"\x16session_lease_duration\x18\x02 \x01(\v2\x19.google.protobuf.DurationR\x14sessionLeaseDurationBLZJgithub.com/buildbarn/bb-remote-execution/pkg/proto/configuration/bb_runnerb\x06proto3"
 
 var (
 	file_github_com_buildbarn_bb_remote_execution_pkg_proto_configuration_bb_runner_bb_runner_proto_rawDescOnce sync.Once
@@ -265,6 +275,7 @@ var file_github_com_buildbarn_bb_remote_execution_pkg_proto_configuration_bb_run
 	(*global.Configuration)(nil),                     // 4: buildbarn.configuration.global.Configuration
 	(*grpc.ClientConfiguration)(nil),                 // 5: buildbarn.configuration.grpc.ClientConfiguration
 	(*credentials.UNIXCredentialsConfiguration)(nil), // 6: buildbarn.configuration.credentials.UNIXCredentialsConfiguration
+	(*durationpb.Duration)(nil),                      // 7: google.protobuf.Duration
 }
 var file_github_com_buildbarn_bb_remote_execution_pkg_proto_configuration_bb_runner_bb_runner_proto_depIdxs = []int32{
 	3, // 0: buildbarn.configuration.bb_runner.ApplicationConfiguration.grpc_servers:type_name -> buildbarn.configuration.grpc.ServerConfiguration
@@ -273,11 +284,12 @@ var file_github_com_buildbarn_bb_remote_execution_pkg_proto_configuration_bb_run
 	6, // 3: buildbarn.configuration.bb_runner.ApplicationConfiguration.run_commands_as:type_name -> buildbarn.configuration.credentials.UNIXCredentialsConfiguration
 	2, // 4: buildbarn.configuration.bb_runner.ApplicationConfiguration.apple_xcode_developer_directories:type_name -> buildbarn.configuration.bb_runner.ApplicationConfiguration.AppleXcodeDeveloperDirectoriesEntry
 	1, // 5: buildbarn.configuration.bb_runner.ApplicationConfiguration.persistent_workers:type_name -> buildbarn.configuration.bb_runner.PersistentWorkersConfiguration
-	6, // [6:6] is the sub-list for method output_type
-	6, // [6:6] is the sub-list for method input_type
-	6, // [6:6] is the sub-list for extension type_name
-	6, // [6:6] is the sub-list for extension extendee
-	0, // [0:6] is the sub-list for field type_name
+	7, // 6: buildbarn.configuration.bb_runner.PersistentWorkersConfiguration.session_lease_duration:type_name -> google.protobuf.Duration
+	7, // [7:7] is the sub-list for method output_type
+	7, // [7:7] is the sub-list for method input_type
+	7, // [7:7] is the sub-list for extension type_name
+	7, // [7:7] is the sub-list for extension extendee
+	0, // [0:7] is the sub-list for field type_name
 }
 
 func init() {

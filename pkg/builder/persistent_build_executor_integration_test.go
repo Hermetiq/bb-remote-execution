@@ -91,7 +91,7 @@ func TestPersistentBuildExecutorGRPCRoundTrip(test *testing.T) {
 	defer directory.Close()
 	directoryBuilder, walker := path.EmptyBuilder.Join(path.VoidScopeWalker)
 	require.NoError(test, path.Resolve(path.LocalFormat.NewParser(directoryPath), walker))
-	persistentRunner := runner.NewPersistentRunner(ctx, directory, directoryBuilder, runner.NewPlainCommandCreator(&syscall.SysProcAttr{}), true, 1024*1024, nil)
+	persistentRunner := runner.NewPersistentRunner(ctx, directory, directoryBuilder, runner.NewPlainCommandCreator(&syscall.SysProcAttr{}), true, 1024*1024, 0, nil)
 	defer persistentRunner.Close()
 	listener := bufconn.Listen(1024 * 1024)
 	defer listener.Close()
@@ -110,11 +110,18 @@ func TestPersistentBuildExecutorGRPCRoundTrip(test *testing.T) {
 	directoryFetcher := re_cas.NewBlobAccessDirectoryFetcher(blobs, cas.NewBlobAccessMessageReader[remoteexecution.Directory](blobs, 1024*1024), nil, 1024*1024, 1024*1024)
 	buildDirectory := builder.NewNaiveBuildDirectory(directory, directoryFetcher, re_cas.NewBlobAccessFileFetcher(blobs), semaphore.NewWeighted(4), blobs)
 	var nextID atomic.Uint64
-	executor := builder.NewPersistentBuildExecutor(ctx, mock.NewMockBuildExecutor(ctrl), blobs,
+	buildDirectoryCreator := builder.NewSharedBuildDirectoryCreator(builder.NewRootBuildDirectoryCreator(buildDirectory), &nextID)
+	sessionPool := builder.NewPersistentWorkerSessionPool(ctx, runner_pb.NewPersistentRunnerClient(connection), clock.SystemClock, time.Second,
+		[]builder.PersistentWorkerSessionResources{{
+			BuildDirectoryCreator:     buildDirectoryCreator,
+			ContentAddressableStorage: blobs,
+			Flush:                     func(ctx context.Context) error { return nil },
+			FilePool:                  pool.EmptyFilePool,
+			Clock:                     clock.SystemClock,
+		}})
+	executor := builder.NewPersistentBuildExecutor(mock.NewMockBuildExecutor(ctrl), blobs,
 		cas.NewBlobAccessMessageReader[remoteexecution.Command](blobs, 1024*1024), directoryFetcher,
-		builder.NewSharedBuildDirectoryCreator(builder.NewRootBuildDirectoryCreator(buildDirectory), &nextID),
-		runner_pb.NewPersistentRunnerClient(connection), pool.EmptyFilePool, clock.SystemClock,
-		time.Second, time.Second, nil, nil, false)
+		buildDirectoryCreator, sessionPool, time.Second, nil, nil, false)
 	defer func() { require.NoError(test, executor.Close(context.Background())) }()
 	executable, err := runfiles.Rlocation(os.Getenv("FAKE_WORKER_BINARY"))
 	require.NoError(test, err)

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/buildbarn/bb-remote-execution/pkg/proto/configuration/bb_runner"
 	runner_pb "github.com/buildbarn/bb-remote-execution/pkg/proto/runner"
@@ -17,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/types/known/durationpb"
 )
 
 func TestPersistentRunnerConfiguration(test *testing.T) {
@@ -28,6 +30,9 @@ func TestPersistentRunnerConfiguration(test *testing.T) {
 		{name: "Disabled", configuration: &bb_runner.ApplicationConfiguration{SymlinkTemporaryDirectories: []string{"/tmp"}}},
 		{name: "MissingSize", invalid: true, configuration: &bb_runner.ApplicationConfiguration{PersistentWorkers: &bb_runner.PersistentWorkersConfiguration{}}},
 		{name: "Oversized", invalid: true, configuration: &bb_runner.ApplicationConfiguration{PersistentWorkers: &bb_runner.PersistentWorkersConfiguration{MaximumWorkResponseSizeBytes: math.MaxUint64}}},
+		{name: "ShortLease", invalid: true, configuration: &bb_runner.ApplicationConfiguration{PersistentWorkers: &bb_runner.PersistentWorkersConfiguration{
+			MaximumWorkResponseSizeBytes: 1024, SessionLeaseDuration: durationpb.New(time.Second),
+		}}},
 		{name: "Symlink", invalid: true, configuration: &bb_runner.ApplicationConfiguration{
 			PersistentWorkers: &bb_runner.PersistentWorkersConfiguration{MaximumWorkResponseSizeBytes: 1024}, SymlinkTemporaryDirectories: []string{"/tmp"},
 		}},

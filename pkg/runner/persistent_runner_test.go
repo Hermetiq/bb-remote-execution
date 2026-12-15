@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/buildbarn/bb-remote-execution/internal/mock"
 	"github.com/buildbarn/bb-remote-execution/pkg/cleaner"
+	"github.com/buildbarn/bb-remote-execution/pkg/proto/resourceusage"
 	runner_pb "github.com/buildbarn/bb-remote-execution/pkg/proto/runner"
 	"github.com/buildbarn/bb-remote-execution/pkg/runner"
 	"github.com/buildbarn/bb-storage/pkg/filesystem"
@@ -36,13 +38,18 @@ func newPersistentRunner(t *testing.T, ctx context.Context, commandCreator runne
 
 func newPersistentRunnerWithCleaner(t *testing.T, ctx context.Context, commandCreator runner.CommandCreator, idleInvoker *cleaner.IdleInvoker) (*runner.PersistentRunner, string) {
 	t.Helper()
+	return newPersistentRunnerWithLease(t, ctx, commandCreator, 0, idleInvoker)
+}
+
+func newPersistentRunnerWithLease(t *testing.T, ctx context.Context, commandCreator runner.CommandCreator, sessionLeaseDuration time.Duration, idleInvoker *cleaner.IdleInvoker) (*runner.PersistentRunner, string) {
+	t.Helper()
 	directoryPath := t.TempDir()
 	directory, err := filesystem.NewLocalDirectory(path.LocalFormat.NewParser(directoryPath))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, directory.Close()) })
 	directoryBuilder, scopeWalker := path.EmptyBuilder.Join(path.VoidScopeWalker)
 	require.NoError(t, path.Resolve(path.LocalFormat.NewParser(directoryPath), scopeWalker))
-	server := runner.NewPersistentRunner(ctx, directory, directoryBuilder, commandCreator, false, 1024, idleInvoker)
+	server := runner.NewPersistentRunner(ctx, directory, directoryBuilder, commandCreator, false, 1024, sessionLeaseDuration, idleInvoker)
 	t.Cleanup(func() { require.NoError(t, server.Close()) })
 	return server, directoryPath
 }
@@ -347,4 +354,111 @@ func TestPersistentRunnerCleanerAcquireFailure(test *testing.T) {
 	require.Error(test, err)
 	_, err = server.CheckReadiness(context.Background(), &runner_pb.CheckReadinessRequest{})
 	require.Error(test, err)
+}
+
+func TestPersistentRunnerExitedWhileIdle(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var command *exec.Cmd
+	plainCommandCreator := runner.NewPlainCommandCreator(&syscall.SysProcAttr{})
+	server, _ := newPersistentRunner(t, ctx, func(ctx context.Context, arguments []string, inputRoot *path.Builder, workingDirectory path.Parser, pathVariable string) (*exec.Cmd, error) {
+		var err error
+		command, err = plainCommandCreator(ctx, arguments, inputRoot, workingDirectory, pathVariable)
+		return command, err
+	})
+	sessionID := createPersistentRunnerSession(t, server, ctx, "echo")
+	_, err := server.ExecuteInPersistentWorker(ctx, &runner_pb.ExecuteInPersistentWorkerRequest{SessionId: sessionID})
+	require.NoError(t, err)
+	_, err = server.RenewSession(ctx, &runner_pb.SessionRequest{SessionId: sessionID})
+	require.NoError(t, err)
+
+	// Once the runner notices that the process is gone, callers must be
+	// able to tell that requests were not sent to it.
+	require.NoError(t, command.Process.Kill())
+	require.Eventually(t, func() bool {
+		_, err := server.RenewSession(ctx, &runner_pb.SessionRequest{SessionId: sessionID})
+		return status.Code(err) == codes.NotFound
+	}, 5*time.Second, time.Millisecond)
+	_, err = server.ExecuteInPersistentWorker(ctx, &runner_pb.ExecuteInPersistentWorkerRequest{SessionId: sessionID})
+	require.Equal(t, codes.NotFound, status.Code(err))
+}
+
+func TestPersistentRunnerLease(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	const leaseDuration = 500 * time.Millisecond
+	server, _ := newPersistentRunnerWithLease(t, ctx, runner.NewPlainCommandCreator(&syscall.SysProcAttr{}), leaseDuration, nil)
+	create := func(name, mode string) string {
+		created, err := server.CreateSession(ctx, &runner_pb.CreateSessionRequest{
+			Arguments: []string{fakeWorkerExecutable(t), "--mode=" + mode}, ProcessStderrPath: name + ".stderr",
+		})
+		require.NoError(t, err)
+		require.Equal(t, leaseDuration, created.LeaseDuration.AsDuration())
+		return created.SessionId
+	}
+	abandoned := create("abandoned", "echo")
+	renewed := create("renewed", "echo")
+	busy := create("busy", "wait")
+	busyContext, cancelBusy := context.WithCancel(ctx)
+	busyDone := make(chan error, 1)
+	go func() {
+		_, err := server.ExecuteInPersistentWorker(busyContext, &runner_pb.ExecuteInPersistentWorkerRequest{SessionId: busy})
+		busyDone <- err
+	}()
+
+	// Only the session that is neither used nor renewed should disappear.
+	for start := time.Now(); time.Since(start) < 4*leaseDuration; time.Sleep(leaseDuration / 10) {
+		_, err := server.RenewSession(ctx, &runner_pb.SessionRequest{SessionId: renewed})
+		require.NoError(t, err)
+	}
+	_, err := server.ExecuteInPersistentWorker(ctx, &runner_pb.ExecuteInPersistentWorkerRequest{SessionId: abandoned})
+	require.Equal(t, codes.NotFound, status.Code(err))
+	_, err = server.ExecuteInPersistentWorker(ctx, &runner_pb.ExecuteInPersistentWorkerRequest{SessionId: renewed})
+	require.NoError(t, err)
+	select {
+	case err := <-busyDone:
+		t.Fatalf("Busy session was closed: %v", err)
+	default:
+	}
+	cancelBusy()
+	require.Error(t, <-busyDone)
+
+	// Once no longer renewed, the other one should disappear as well.
+	require.Eventually(t, func() bool {
+		_, err := server.ExecuteInPersistentWorker(ctx, &runner_pb.ExecuteInPersistentWorkerRequest{SessionId: abandoned})
+		return status.Code(err) == codes.NotFound
+	}, 5*time.Second, leaseDuration)
+	time.Sleep(2 * leaseDuration)
+	_, err = server.RenewSession(ctx, &runner_pb.SessionRequest{SessionId: renewed})
+	require.Equal(t, codes.NotFound, status.Code(err))
+
+	_, err = server.RenewSession(ctx, &runner_pb.SessionRequest{})
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
+}
+
+func TestPersistentRunnerResourceUsage(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Resource usage of persistent workers is only measured on Linux")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	server, _ := newPersistentRunner(t, ctx, runner.NewPlainCommandCreator(&syscall.SysProcAttr{}))
+	sessionID := createPersistentRunnerSession(t, server, ctx, "burn-cpu")
+	getUsage := func(milliseconds string) *resourceusage.POSIXResourceUsage {
+		response, err := server.ExecuteInPersistentWorker(ctx, &runner_pb.ExecuteInPersistentWorkerRequest{
+			SessionId: sessionID, SerializedWorkRequest: []byte(milliseconds),
+		})
+		require.NoError(t, err)
+		require.Len(t, response.ResourceUsage, 1)
+		var usage resourceusage.POSIXResourceUsage
+		require.NoError(t, response.ResourceUsage[0].UnmarshalTo(&usage))
+		return &usage
+	}
+
+	// Usage must only cover the request itself, not earlier ones.
+	expensive := getUsage("500")
+	require.GreaterOrEqual(t, expensive.UserTime.AsDuration()+expensive.SystemTime.AsDuration(), 400*time.Millisecond)
+	require.Positive(t, expensive.MaximumResidentSetSize)
+	cheap := getUsage("0")
+	require.Less(t, cheap.UserTime.AsDuration()+cheap.SystemTime.AsDuration(), 200*time.Millisecond)
 }

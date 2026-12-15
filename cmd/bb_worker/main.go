@@ -376,10 +376,14 @@ func main() {
 				}
 				runnerClient := runner_pb.NewRunnerClient(runnerConnection)
 
-				for threadID := uint64(0); threadID < runnerConfiguration.Concurrency; threadID++ {
-					// Per-worker separate writer of the Content
-					// Addressable Storage that batches writes after
-					// completing the build action.
+				// Resources that can be used to run a single action
+				// at a time. These are needed by every thread, and
+				// by every persistent worker, as those may be used by
+				// any thread.
+				newExecutionResources := func() builder.PersistentWorkerSessionResources {
+					// Separate writer of the Content Addressable
+					// Storage that batches writes after completing
+					// the build action.
 					contentAddressableStorageWriter, contentAddressableStorageFlusher := re_blobstore.NewBatchedStoreBlobAccess(
 						globalContentAddressableStorage,
 						digest.KeyWithoutInstance,
@@ -456,6 +460,45 @@ func main() {
 						),
 						&sharedBuildDirectoryNextParallelActionID,
 					)
+					return builder.PersistentWorkerSessionResources{
+						BuildDirectoryCreator:     buildDirectoryCreator,
+						ContentAddressableStorage: contentAddressableStorageWriter,
+						Flush:                     contentAddressableStorageFlusher,
+						FilePool:                  pool.NewQuotaEnforcingFilePool(filePool, runnerConfiguration.MaximumFilePoolFileCount, runnerConfiguration.MaximumFilePoolSizeBytes),
+						Clock:                     executionTimeoutClock,
+					}
+				}
+
+				var persistentWorkerSessionPool *builder.PersistentWorkerSessionPool
+				if runnerConfiguration.EnablePersistentWorkers {
+					maximumPersistentWorkers := runnerConfiguration.MaximumPersistentWorkers
+					if maximumPersistentWorkers == 0 {
+						maximumPersistentWorkers = runnerConfiguration.Concurrency
+					}
+					if maximumPersistentWorkers < runnerConfiguration.Concurrency {
+						return status.Errorf(codes.InvalidArgument, "Maximum number of persistent workers is %d, which is lower than the runner's concurrency of %d", maximumPersistentWorkers, runnerConfiguration.Concurrency)
+					}
+					sessionResources := make([]builder.PersistentWorkerSessionResources, 0, maximumPersistentWorkers)
+					for i := uint64(0); i < maximumPersistentWorkers; i++ {
+						sessionResources = append(sessionResources, newExecutionResources())
+					}
+					persistentWorkerSessionPool = builder.NewPersistentWorkerSessionPool(
+						context.WithoutCancel(ctx),
+						runner_pb.NewPersistentRunnerClient(runnerConnection),
+						clock.SystemClock,
+						persistentWorkerSessionCleanupTimeout,
+						sessionResources,
+					)
+					dependenciesGroup.Go(func(ctx context.Context, siblingsGroup, dependenciesGroup program.Group) error {
+						persistentWorkerSessionPool.KeepLeasesAlive(ctx)
+						return nil
+					})
+				} else if runnerConfiguration.MaximumPersistentWorkers != 0 {
+					return status.Error(codes.InvalidArgument, "Maximum number of persistent workers is set, but persistent workers are not enabled")
+				}
+
+				for threadID := uint64(0); threadID < runnerConfiguration.Concurrency; threadID++ {
+					resources := newExecutionResources()
 
 					workerID := map[string]string{}
 					if runnerConfiguration.Concurrency > 1 {
@@ -470,11 +513,11 @@ func main() {
 					}
 
 					buildExecutor := builder.NewLocalBuildExecutor(
-						contentAddressableStorageWriter,
-						cas.NewBlobAccessMessageReader[remoteexecution.Command](contentAddressableStorageWriter, int(configuration.MaximumMessageSizeBytes)),
-						buildDirectoryCreator,
+						resources.ContentAddressableStorage,
+						cas.NewBlobAccessMessageReader[remoteexecution.Command](resources.ContentAddressableStorage, int(configuration.MaximumMessageSizeBytes)),
+						resources.BuildDirectoryCreator,
 						runnerClient,
-						executionTimeoutClock,
+						resources.Clock,
 						maximumWritableFileUploadDelay,
 						inputRootCharacterDevices,
 						runnerConfiguration.EnvironmentVariables,
@@ -495,35 +538,28 @@ func main() {
 					}
 
 					buildExecutor = builder.NewFilePoolStatsBuildExecutor(buildExecutor)
-					slotFilePool := pool.NewQuotaEnforcingFilePool(filePool, runnerConfiguration.MaximumFilePoolFileCount, runnerConfiguration.MaximumFilePoolSizeBytes)
 					var cleanup func() error
-					if runnerConfiguration.EnablePersistentWorkers {
-						slotContext, cancelSlot := context.WithCancel(context.WithoutCancel(ctx))
+					if persistentWorkerSessionPool != nil {
 						persistentExecutor := builder.NewPersistentBuildExecutor(
-							slotContext,
 							buildExecutor,
-							contentAddressableStorageWriter,
-							cas.NewBlobAccessMessageReader[remoteexecution.Command](contentAddressableStorageWriter, int(configuration.MaximumMessageSizeBytes)),
+							resources.ContentAddressableStorage,
+							cas.NewBlobAccessMessageReader[remoteexecution.Command](resources.ContentAddressableStorage, int(configuration.MaximumMessageSizeBytes)),
 							directoryFetcher,
-							buildDirectoryCreator,
-							runner_pb.NewPersistentRunnerClient(runnerConnection),
-							slotFilePool,
-							executionTimeoutClock,
+							resources.BuildDirectoryCreator,
+							persistentWorkerSessionPool,
 							maximumWritableFileUploadDelay,
-							persistentWorkerSessionCleanupTimeout,
 							inputRootCharacterDevices,
 							runnerConfiguration.EnvironmentVariables,
 							configuration.ForceUploadTreesAndDirectories,
 						)
 						buildExecutor = persistentExecutor
 						cleanup = func() error {
-							defer cancelSlot()
 							return persistentExecutor.Close(context.Background())
 						}
 					}
 
 					buildExecutor = builder.NewTimestampedBuildExecutor(
-						builder.NewStorageFlushingBuildExecutor(buildExecutor, contentAddressableStorageFlusher),
+						builder.NewStorageFlushingBuildExecutor(buildExecutor, resources.Flush),
 						clock.SystemClock,
 						string(workerName),
 					)
@@ -573,7 +609,7 @@ func main() {
 					buildClient := builder.NewBuildClient(
 						schedulerClient,
 						buildExecutor,
-						slotFilePool,
+						resources.FilePool,
 						clock.SystemClock,
 						workerID,
 						instanceNamePrefix,

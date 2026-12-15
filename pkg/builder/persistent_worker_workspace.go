@@ -20,8 +20,8 @@ import (
 
 var persistentWorkerSessionLogsComponent = path.MustNewComponent("session_logs")
 
-// PersistentWorkerWorkspace retains a build directory for one slot's
-// compiler session. It must not be shared between incompatible sessions.
+// PersistentWorkerWorkspace retains a build directory for one compiler
+// session. It must not be shared between incompatible sessions.
 type PersistentWorkerWorkspace struct {
 	context          context.Context
 	cancel           context.CancelFunc
@@ -279,6 +279,24 @@ func createPersistentWorkerWorkingDirectory(directory BuildDirectory, components
 	}
 	createError := createPersistentWorkerWorkingDirectory(child, components[1:])
 	return errors.Join(createError, child.Close())
+}
+
+// ResetProcessState removes the temporary files and logs left behind by a
+// compiler that has exited, so that a new compiler can be started in the
+// same workspace. The caller must hold a lease, and must have confirmed that
+// the previous compiler is no longer running.
+func (workspace *PersistentWorkerWorkspace) ResetProcessState() error {
+	for _, name := range []path.Component{temporaryDirectoryComponent, persistentWorkerSessionLogsComponent} {
+		directory, err := workspace.buildDirectory.EnterBuildDirectory(name)
+		if err != nil {
+			return util.StatusWrapf(err, "Failed to enter persistent worker directory %q", name.String())
+		}
+		cleanError := cleanPersistentWorkerDirectory(workspace.context, directory, nil, nil)
+		if err := errors.Join(cleanError, directory.Close()); err != nil {
+			return util.StatusWrapf(err, "Failed to clean persistent worker directory %q", name.String())
+		}
+	}
+	return nil
 }
 
 // GetIOError returns the first filesystem error reported during the

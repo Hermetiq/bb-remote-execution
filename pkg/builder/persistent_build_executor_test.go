@@ -40,13 +40,20 @@ type persistentExecutorTestFixture struct {
 	commandReader *mock.MockMessageReader[*remoteexecution.Command]
 	ordinary      *mock.MockBuildExecutor
 	runner        *mock.MockPersistentRunnerClient
+	creator       builder.BuildDirectoryCreator
+	sessionPool   *builder.PersistentWorkerSessionPool
 	executor      *builder.PersistentBuildExecutor
+	flush         builder.StorageFlusher
 	cancel        context.CancelFunc
 	hooks         []*persistentWorkspaceHookDirectory
 	storeOutputs  *gomock.Call
 }
 
 func newPersistentExecutorTestFixture(test *testing.T) *persistentExecutorTestFixture {
+	return newPersistentExecutorTestFixtureWithSessions(test, 1)
+}
+
+func newPersistentExecutorTestFixtureWithSessions(test *testing.T, maximumSessions int) *persistentExecutorTestFixture {
 	ctrl := gomock.NewController(test)
 	storage := newPersistentWorkspaceTestStorage(test)
 	rootDirectory, nativePath := storage.newNativeRoot()
@@ -60,6 +67,7 @@ func newPersistentExecutorTestFixture(test *testing.T) *persistentExecutorTestFi
 		commandReader: mock.NewMockMessageReader[*remoteexecution.Command](ctrl),
 		ordinary:      mock.NewMockBuildExecutor(ctrl),
 		runner:        mock.NewMockPersistentRunnerClient(ctrl),
+		flush:         func(ctx context.Context) error { return nil },
 		cancel:        cancel,
 	}
 	fixture.commandReader.EXPECT().ReadMessage(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, commandDigest digest.Digest) (*remoteexecution.Command, error) {
@@ -91,13 +99,30 @@ func newPersistentExecutorTestFixture(test *testing.T) *persistentExecutorTestFi
 		fixture.hooks = append(fixture.hooks, hooks)
 		return hooks, directoryPath, nil
 	}).AnyTimes()
-	fixture.executor = builder.NewPersistentBuildExecutor(
-		lifetimeContext, fixture.ordinary, storage.blobs, fixture.commandReader, storage.fetcher,
-		creator,
-		fixture.runner, pool.EmptyFilePool, clock.SystemClock, time.Second, time.Second, nil,
+	fixture.creator = creator
+	var resources []builder.PersistentWorkerSessionResources
+	for range maximumSessions {
+		resources = append(resources, builder.PersistentWorkerSessionResources{
+			BuildDirectoryCreator:     creator,
+			ContentAddressableStorage: storage.blobs,
+			Flush:                     func(ctx context.Context) error { return fixture.flush(ctx) },
+			FilePool:                  pool.EmptyFilePool,
+			Clock:                     clock.SystemClock,
+		})
+	}
+	fixture.sessionPool = builder.NewPersistentWorkerSessionPool(lifetimeContext, fixture.runner, clock.SystemClock, time.Second, resources)
+	fixture.executor = fixture.newExecutor()
+	return fixture
+}
+
+// newExecutor creates an executor for an additional slot that shares the
+// fixture's sessions.
+func (fixture *persistentExecutorTestFixture) newExecutor() *builder.PersistentBuildExecutor {
+	return builder.NewPersistentBuildExecutor(
+		fixture.ordinary, fixture.storage.blobs, fixture.commandReader, fixture.storage.fetcher,
+		fixture.creator, fixture.sessionPool, time.Second, nil,
 		map[string]string{"PATH": "default", "DEFAULT": "retained"}, false,
 	)
-	return fixture
 }
 
 func (fixture *persistentExecutorTestFixture) request(tool, source string, modify func(*remoteexecution.Action, *remoteexecution.Command, *remoteexecution.Directory)) *remoteworker.DesiredState_Executing {
@@ -139,8 +164,12 @@ func (fixture *persistentExecutorTestFixture) request(tool, source string, modif
 }
 
 func (fixture *persistentExecutorTestFixture) execute(ctx context.Context, request *remoteworker.DesiredState_Executing) (*remoteexecution.ExecuteResponse, []*remoteworker.CurrentState_Executing) {
+	return fixture.executeOn(ctx, fixture.executor, request)
+}
+
+func (fixture *persistentExecutorTestFixture) executeOn(ctx context.Context, executor *builder.PersistentBuildExecutor, request *remoteworker.DesiredState_Executing) (*remoteexecution.ExecuteResponse, []*remoteworker.CurrentState_Executing) {
 	updates := make(chan *remoteworker.CurrentState_Executing, 10)
-	response := fixture.executor.Execute(ctx, pool.EmptyFilePool, nil, fixture.storage.function, request, updates)
+	response := executor.Execute(ctx, pool.EmptyFilePool, nil, fixture.storage.function, request, updates)
 	close(updates)
 	var states []*remoteworker.CurrentState_Executing
 	for update := range updates {
