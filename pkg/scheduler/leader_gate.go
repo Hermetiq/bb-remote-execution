@@ -237,7 +237,8 @@ func (g *LeaderGate) AbortHandover() {
 
 // CommitHandover transitions the gate from GateRoleHandingOver to
 // GateRoleRetired pointing at newLeader and wakes all parked callers
-// and interrupted streams so they relay to newLeader.
+// and interrupted streams so they relay to newLeader. Metrics of the
+// local queue are no longer exported, as newLeader now counts its tasks.
 func (g *LeaderGate) CommitHandover(newLeader *schedulerhandover.LeaderEndpoints) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -246,6 +247,7 @@ func (g *LeaderGate) CommitHandover(newLeader *schedulerhandover.LeaderEndpoints
 	}
 	g.leaderEndpoints = newLeader
 	g.role = GateRoleRetired
+	g.bq.RemoveMetrics()
 	g.cond.Broadcast()
 }
 
