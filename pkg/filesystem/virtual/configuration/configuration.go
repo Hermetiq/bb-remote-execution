@@ -70,9 +70,15 @@ func (m *nfsv4Mount) Expose(terminationGroup program.Group, rootDirectory virtua
 	if err := enforcedLeaseTime.CheckValid(); err != nil {
 		return util.StatusWrap(err, "Invalid enforced lease time")
 	}
+	if enforcedLeaseTime.AsDuration() <= 0 {
+		return status.Error(codes.InvalidArgument, "Enforced lease time must be greater than zero")
+	}
 	announcedLeaseTime := m.configuration.AnnouncedLeaseTime
 	if err := announcedLeaseTime.CheckValid(); err != nil {
 		return util.StatusWrap(err, "Invalid announced lease time")
+	}
+	if announcedLeaseTime.AsDuration() <= 0 {
+		return status.Error(codes.InvalidArgument, "Announced lease time must be greater than zero")
 	}
 
 	authenticator := rpcserver.AllowAuthenticator
