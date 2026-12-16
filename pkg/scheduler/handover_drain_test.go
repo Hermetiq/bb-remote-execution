@@ -51,7 +51,7 @@ func TestCoordinatorLoopDrainsOnlyAfterHandoverAndPreservesWatch(t *testing.T) {
 	var calls atomic.Int32
 	result := make(chan error, 1)
 	go func() {
-		result <- scheduler.RunCoordinatorLoop(ctx, gate, nil, coordinator.NewCoordinatorClient(connection), self, 5*time.Second,
+		result <- scheduler.RunCoordinatorLoop(ctx, gate, nil, coordinator.NewCoordinatorClient(connection), self, 5*time.Second, scheduler.DefaultHandoverPeerTimeout,
 			func() { close(ready) },
 			func(drainCtx context.Context) error {
 				calls.Add(1)

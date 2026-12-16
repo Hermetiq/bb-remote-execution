@@ -25,10 +25,32 @@ const (
 	// to stall builds indefinitely.
 	DefaultHandoverPeerTimeout = 30 * time.Second
 
+	// handoverTransferLeadershipTimeout bounds the leader's
+	// TransferLeadership CAS against the coordinator. It contributes to
+	// the candidate's overall deadline, so both sides share this constant
+	// instead of duplicating a magic number that can silently drift.
+	handoverTransferLeadershipTimeout = 10 * time.Second
+
 	// handoverRequestInterval limits how often a shutting down leader
 	// asks the coordinator for a successor.
 	handoverRequestInterval = time.Second
 )
+
+// handoverCandidateTimeout returns the deadline the candidate grants for the
+// entire takeover, sized to the leader's worst case: a full peerTimeout for
+// the frozen phase (quiesce + snapshot send + restore), the
+// TransferLeadership CAS window, and a fresh peerTimeout for the activation
+// phase (leadership transfer + commit acknowledgement).
+//
+// The leader applies these as three separate budgets, while the candidate's
+// clock starts strictly before the leader's (dial + Begin). Granting the
+// candidate a single peerTimeout therefore lets it expire while the leader
+// still considers the handover healthy, retiring the old leader onto a dead
+// candidate. Mirroring the leader's total keeps the two sides on the same
+// side of the commit timeline.
+func handoverCandidateTimeout(peerTimeout time.Duration) time.Duration {
+	return 2*peerTimeout + handoverTransferLeadershipTimeout
+}
 
 // HandoverServer implements schedulerhandover.HandoverServer for the
 // active leader scheduler instance.
@@ -163,7 +185,7 @@ func (s *HandoverServer) TakeOver(stream schedulerhandover.Handover_TakeOverServ
 	mayAbort = false
 	epoch := beginMsg.GetBegin().GetExpectedEpoch() + 1
 	if s.coordinatorClient != nil {
-		transferCtx, cancel := context.WithTimeout(context.WithoutCancel(stream.Context()), 10*time.Second)
+		transferCtx, cancel := context.WithTimeout(context.WithoutCancel(stream.Context()), handoverTransferLeadershipTimeout)
 		result, transferErr := s.coordinatorClient.TransferLeadership(transferCtx, &coordinator.TransferLeadershipRequest{
 			Target: candidate, ExpectedEpoch: beginMsg.GetBegin().GetExpectedEpoch(),
 		})
@@ -250,6 +272,13 @@ func sendSnapshotAndAwaitRestore(stream schedulerhandover.Handover_TakeOverServe
 // pulls and restores the build queue snapshot, waits for O to transfer
 // leadership, and transitions gate to GateRoleLeader. coordinatorClient
 // resolves the authoritative outcome if O's final response is lost.
+//
+// peerTimeout is the same value the leader passes to NewHandoverServer; it
+// bounds each peer-wait phase on the leader side. The candidate's overall
+// deadline is sized to the leader's worst-case total (two peerTimeout windows
+// plus the CAS window) so that the candidate never gives up while the leader
+// still considers the handover in progress. A non-positive value falls back
+// to DefaultHandoverPeerTimeout, matching NewHandoverServer.
 func ExecuteTakeOver(
 	ctx context.Context,
 	gate *LeaderGate,
@@ -258,8 +287,12 @@ func ExecuteTakeOver(
 	selfEndpoints *schedulerhandover.LeaderEndpoints,
 	leaderEndpoints *schedulerhandover.LeaderEndpoints,
 	leaseEpoch uint64,
+	peerTimeout time.Duration,
 ) error {
-	ctx, cancel := context.WithTimeout(ctx, DefaultHandoverPeerTimeout)
+	if peerTimeout <= 0 {
+		peerTimeout = DefaultHandoverPeerTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, handoverCandidateTimeout(peerTimeout))
 	defer cancel()
 	if leaderEndpoints == nil || leaderEndpoints.GetHandoverEndpoint() == "" {
 		return status.Error(codes.InvalidArgument, "Current leader handover endpoint is empty")
@@ -382,6 +415,11 @@ func ExecuteTakeOver(
 // onDrain is called after leadership has been handed off, using the relay
 // deadline. It must stop admission of new RPCs while preserving existing
 // streams and the coordinator/peer connections needed to finish them.
+//
+// peerTimeout bounds the candidate side of a takeover and must match the
+// value the leader uses for NewHandoverServer, so both sides schedule the
+// same per-phase budget. The candidate's overall deadline is derived from
+// it; see handoverCandidateTimeout.
 func RunCoordinatorLoop(
 	ctx context.Context,
 	gate *LeaderGate,
@@ -389,6 +427,7 @@ func RunCoordinatorLoop(
 	coordinatorClient coordinator.CoordinatorClient,
 	selfEndpoints *schedulerhandover.LeaderEndpoints,
 	relayDrainPeriod time.Duration,
+	peerTimeout time.Duration,
 	onReady func(),
 	onDrain func(context.Context) error,
 ) error {
@@ -511,7 +550,7 @@ func RunCoordinatorLoop(
 				done := make(chan error, 1)
 				takeoverResult = done
 				go func() {
-					done <- ExecuteTakeOver(watchCtx, gate, dialer, coordinatorClient, selfEndpoints, resp.GetLeader(), resp.GetLeaseEpoch())
+					done <- ExecuteTakeOver(watchCtx, gate, dialer, coordinatorClient, selfEndpoints, resp.GetLeader(), resp.GetLeaseEpoch(), peerTimeout)
 				}()
 			default:
 				return fail(status.Error(codes.Unavailable, "Coordinator returned an unknown role"))
