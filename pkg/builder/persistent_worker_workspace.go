@@ -40,7 +40,6 @@ type PersistentWorkerWorkspace struct {
 	retiring    bool
 	closing     bool
 	closed      bool
-	closeError  error
 }
 
 // NewPersistentWorkerWorkspace acquires a uniquely named directory for a
@@ -329,14 +328,17 @@ func (lease *PersistentWorkerWorkspaceLease) Release() {
 // Close retires the workspace, calling stopWorker before closing or
 // deleting directories. The callback must confirm that the compiler has
 // stopped, or return an error. A failed stop retains the workspace and
-// may be retried; it never permits further Prepare calls. Close rejects
-// active leases. The caller must supply an independent cleanup context.
+// may be retried; it never permits further Prepare calls. Once the
+// compiler has stopped, the workspace is closed, even if its files could
+// not be removed. As its directory has a unique name, these files don't
+// affect other sessions. This is therefore only reported once. Close
+// rejects active leases. The caller must supply an independent cleanup
+// context.
 func (workspace *PersistentWorkerWorkspace) Close(ctx context.Context, stopWorker func(context.Context) error) error {
 	workspace.lock.Lock()
 	if workspace.closed {
-		err := workspace.closeError
 		workspace.lock.Unlock()
-		return err
+		return nil
 	}
 	if workspace.busy || workspace.closing {
 		workspace.lock.Unlock()
@@ -357,7 +359,6 @@ func (workspace *PersistentWorkerWorkspace) Close(ctx context.Context, stopWorke
 		err = errors.Join(inputRootCloseError, workspace.buildDirectory.Close())
 		workspace.lock.Lock()
 		workspace.closed = true
-		workspace.closeError = err
 	} else {
 		workspace.lock.Lock()
 	}

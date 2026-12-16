@@ -4,15 +4,18 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/buildbarn/bb-remote-execution/internal/mock"
 	"github.com/buildbarn/bb-remote-execution/pkg/builder"
+	"github.com/buildbarn/bb-remote-execution/pkg/cleaner"
 	"github.com/buildbarn/bb-remote-execution/pkg/filesystem/pool"
 	runner_pb "github.com/buildbarn/bb-remote-execution/pkg/proto/runner"
 	worker_pb "github.com/buildbarn/bb-remote-execution/pkg/proto/worker"
 	"github.com/buildbarn/bb-storage/pkg/clock"
+	"github.com/buildbarn/bb-storage/pkg/filesystem/path"
 	"github.com/buildbarn/bb-storage/pkg/testutil"
 	"github.com/stretchr/testify/require"
 
@@ -222,4 +225,75 @@ func TestPersistentWorkerSessionPoolRenewLeases(test *testing.T) {
 	require.NoError(test, fixture.sessionPool.RenewLeases(ctx))
 	fixture.expectCloseSession("session")
 	require.NoError(test, fixture.executor.Close(ctx))
+}
+
+func TestPersistentWorkerSessionPoolRemovalFailure(test *testing.T) {
+	// If the files of a compiler that has stopped can't be removed, this
+	// must be reported, but not prevent the session from being used again.
+	// Session directories have unique names, meaning that any files that
+	// are left behind don't affect subsequent sessions.
+	for _, failure := range []string{"Removal", "Cleaner"} {
+		test.Run(failure, func(test *testing.T) {
+			ctrl := gomock.NewController(test)
+			fixture := newPersistentExecutorTestFixture(test)
+			rootDirectory, _ := fixture.storage.newNativeRoot()
+			removalError := status.Error(codes.Internal, "Disk on fire")
+			cleaning := false
+			idleInvoker := cleaner.NewIdleInvoker(func(context.Context) error {
+				cleaning = !cleaning
+				if failure == "Cleaner" && !cleaning {
+					return removalError
+				}
+				return nil
+			})
+			var nextID atomic.Uint64
+			var baseDirectory builder.BuildDirectory = rootDirectory
+			if failure == "Removal" {
+				baseDirectory = &unremovableBuildDirectory{BuildDirectory: rootDirectory, err: removalError}
+			}
+			creator := builder.NewSharedBuildDirectoryCreator(
+				builder.NewCleanBuildDirectoryCreator(builder.NewRootBuildDirectoryCreator(baseDirectory), idleInvoker),
+				&nextID, false,
+			)
+
+			runner := mock.NewMockPersistentRunnerClient(ctrl)
+			sessionPool := builder.NewPersistentWorkerSessionPool(context.Background(), runner, clock.SystemClock, time.Second, []builder.PersistentWorkerSessionResources{{
+				BuildDirectoryCreator: creator,
+				ReadInfo:              fixture.storage.readInfo,
+				BlobUploader:          fixture.storage.uploader,
+				Flush:                 func(ctx context.Context) error { return nil },
+				FilePool:              pool.EmptyFilePool,
+				Clock:                 clock.SystemClock,
+			}})
+			executor := builder.NewPersistentBuildExecutor(
+				fixture.ordinary, fixture.commandReader, fixture.storage.fetcher,
+				creator, sessionPool, time.Second, nil, nil, false,
+			)
+
+			// Compiler crashes cause the session to be retired.
+			runner.EXPECT().CreateSession(gomock.Any(), gomock.Any()).Return(&runner_pb.CreateSessionResponse{SessionId: "first"}, nil)
+			runner.EXPECT().ExecuteInPersistentWorker(gomock.Any(), gomock.Any()).Return(nil, status.Error(codes.Unavailable, "Compiler crashed"))
+			runner.EXPECT().CloseSession(gomock.Any(), &runner_pb.SessionRequest{SessionId: "first"}).Return(&emptypb.Empty{}, nil)
+			response, _ := fixture.executeOn(context.Background(), executor, fixture.request("tool", "source", nil))
+			require.ErrorContains(test, status.ErrorProto(response.Status), "Compiler crashed")
+
+			runner.EXPECT().CreateSession(gomock.Any(), gomock.Any()).Return(&runner_pb.CreateSessionResponse{SessionId: "second"}, nil)
+			runner.EXPECT().ExecuteInPersistentWorker(gomock.Any(), gomock.Any()).Return(persistentExecutorTestResponse(test, &worker_pb.WorkResponse{}), nil)
+			response, _ = fixture.executeOn(context.Background(), executor, fixture.request("tool", "source", nil))
+			require.NoError(test, status.ErrorProto(response.Status))
+
+			runner.EXPECT().CloseSession(gomock.Any(), &runner_pb.SessionRequest{SessionId: "second"}).Return(&emptypb.Empty{}, nil)
+			require.ErrorContains(test, executor.Close(context.Background()), "Disk on fire")
+			require.NoError(test, executor.Close(context.Background()))
+		})
+	}
+}
+
+type unremovableBuildDirectory struct {
+	builder.BuildDirectory
+	err error
+}
+
+func (d *unremovableBuildDirectory) RemoveAll(name path.Component) error {
+	return d.err
 }
