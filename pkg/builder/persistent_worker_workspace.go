@@ -233,7 +233,12 @@ func (workspace *PersistentWorkerWorkspace) prepare(inputRootDigest digest.Diges
 }
 
 func cleanPersistentWorkerDirectory(ctx context.Context, directory BuildDirectory, directoryPath *path.Trace, remainingPaths map[string]filesystem.FileType) error {
-	children, err := directory.ReadDir()
+	// Use ReadDirAll() instead of ReadDir() so that entries hidden from
+	// directory listings (e.g. NFS .nfs* or macOS ._*) are also removed.
+	// On the virtual backend, ReadDir() omits hidden leaves, which
+	// would cause them to survive cleaning and accumulate in preserved
+	// directories, or collide with the next action's input during merge.
+	children, err := directory.ReadDirAll()
 	if err != nil {
 		return err
 	}

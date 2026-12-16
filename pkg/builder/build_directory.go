@@ -26,6 +26,14 @@ type BuildDirectory interface {
 	Remove(name path.Component) error
 	RemoveAll(name path.Component) error
 
+	// ReadDirAll returns information about all children of the
+	// directory, including those that are hidden from ReadDir() (e.g.
+	// by the virtual backend's hidden files matcher). It must be used
+	// instead of ReadDir() by code that needs to enumerate every entry
+	// for cleanup, so that hidden leaves are removed rather than being
+	// silently retained across actions.
+	ReadDirAll() ([]filesystem.FileInfo, error)
+
 	// Identical to EnterDirectory(), except that it returns a
 	// BuildDirectory object.
 	EnterBuildDirectory(name path.Component) (BuildDirectory, error)

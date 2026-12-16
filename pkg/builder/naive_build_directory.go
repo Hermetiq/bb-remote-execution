@@ -78,6 +78,13 @@ func (naiveBuildDirectory) InstallHooks(filePool pool.FilePool, errorLogger util
 	// of I/O errors is performed.
 }
 
+// ReadDirAll returns the same listing as ReadDir. The native backend is
+// backed by a real filesystem that never hides entries, so there is no
+// distinction between the two.
+func (d *naiveBuildDirectory) ReadDirAll() ([]filesystem.FileInfo, error) {
+	return d.ReadDir()
+}
+
 func (d *naiveBuildDirectory) mergeDirectoryContents(ctx context.Context, group *errgroup.Group, digest digest.Digest, inputDirectory *filesystem.ReferenceCountedDirectoryCloser, pathTrace *path.Trace, preservedFiles map[string]struct{}) error {
 	// Obtain directory.
 	options := d.options

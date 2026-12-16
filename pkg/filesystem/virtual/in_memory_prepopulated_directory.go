@@ -442,6 +442,34 @@ func (i *inMemoryPrepopulatedDirectory) ReadDir() ([]filesystem.FileInfo, error)
 	return entries, nil
 }
 
+// ReadDirAll is identical to ReadDir, except that it also returns
+// leaves that are hidden from ReadDir() by the hidden files matcher.
+// This is needed by code that must enumerate every entry for cleanup,
+// such as the persistent worker workspace cleaner, so that hidden
+// leaves (e.g. NFS .nfs* or macOS ._*) are removed instead of being
+// silently retained across actions.
+func (i *inMemoryPrepopulatedDirectory) ReadDirAll() ([]filesystem.FileInfo, error) {
+	i.lock.Lock()
+	defer i.lock.Unlock()
+
+	contents, err := i.getContents()
+	if err != nil {
+		return nil, err
+	}
+
+	entries := make(filesystem.FileInfoList, 0, len(contents.entriesMap))
+	for entry := contents.entriesList.next; entry != &contents.entriesList; entry = entry.next {
+		if directory, leaf := entry.child.GetPair(); directory != nil {
+			entries = append(entries,
+				filesystem.NewFileInfo(entry.name, filesystem.FileTypeDirectory, false))
+		} else {
+			entries = append(entries, GetFileInfo(entry.name, leaf))
+		}
+	}
+	sort.Sort(entries)
+	return entries, nil
+}
+
 func (i *inMemoryPrepopulatedDirectory) Remove(name path.Component) error {
 	lockPile := re_sync.LockPile{}
 	defer lockPile.UnlockAll()
