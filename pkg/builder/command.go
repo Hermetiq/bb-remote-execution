@@ -3,6 +3,7 @@ package builder
 import (
 	"io"
 	"os"
+	"regexp"
 	"sort"
 	"syscall"
 
@@ -10,7 +11,11 @@ import (
 	"github.com/buildbarn/bb-storage/pkg/filesystem/path"
 	"github.com/buildbarn/bb-storage/pkg/util"
 	"github.com/kballard/go-shellquote"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
+
+var shellIdentifierRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // mkdirEmittingDirectory is an implementation of
 // ParentPopulatingDirectory that does little more than track which
@@ -80,6 +85,15 @@ func (d *mkdirEmittingDirectory) emitCommands(trace *path.Trace, w io.StringWrit
 // shell script may contain one or more "mkdir -p" calls to create those
 // directories prior to execution.
 func ConvertCommandToShellScript(command *remoteexecution.Command, w io.StringWriter) error {
+	// Validate environment variable names. Names are emitted into
+	// "export" statements verbatim, so they must be valid POSIX
+	// identifiers to prevent shell injection from untrusted CAS data.
+	for _, environmentVariable := range command.EnvironmentVariables {
+		if !shellIdentifierRe.MatchString(environmentVariable.Name) {
+			return status.Errorf(codes.InvalidArgument, "Environment variable %#v has an invalid name", environmentVariable.Name)
+		}
+	}
+
 	// Preamble.
 	if _, err := w.WriteString("#!/bin/sh\nset -e\n"); err != nil {
 		return err
