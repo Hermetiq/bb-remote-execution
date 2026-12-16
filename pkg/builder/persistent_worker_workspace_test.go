@@ -496,6 +496,76 @@ func TestPersistentWorkerWorkspaceVirtualLifetime(test *testing.T) {
 	}
 }
 
+func TestPersistentWorkerWorkspaceVirtualToolFileReplaced(test *testing.T) {
+	// Preserved tool files are backed by the Content Addressable Storage,
+	// meaning they can't be modified. They can, however, be replaced. The
+	// next action must detect this.
+	for _, allocatorType := range []string{"FUSE", "NFS"} {
+		test.Run(allocatorType, func(test *testing.T) {
+			storage := newPersistentWorkspaceTestStorage(test)
+			var allocator virtual.StatefulHandleAllocator
+			if allocatorType == "FUSE" {
+				allocator = virtual.NewFUSEHandleAllocator(random.FastThreadSafeGenerator)
+			} else {
+				allocator = virtual.NewNFSHandleAllocator(random.NewFastSingleThreadedGenerator())
+			}
+			setAttributes := func(virtual.AttributesMask, *virtual.Attributes) {}
+			symlinks := virtual.NewHandleAllocatingSymlinkFactory(virtual.NewBaseSymlinkFactory(setAttributes), allocator.New(), path.UNIXFormat)
+			devices := virtual.NewHandleAllocatingCharacterDeviceFactory(virtual.BaseCharacterDeviceFactory, allocator.New())
+			rootDirectory := virtual.NewInMemoryPrepopulatedDirectory(nil, symlinks, nil, allocator, sort.Sort, func(string) bool { return false }, clock.SystemClock, virtual.CaseSensitiveComponentNormalizer, setAttributes, virtual.NoNamedAttributesFactory)
+			buildDirectory := builder.NewVirtualBuildDirectory(rootDirectory, storage.fetcher, storage.readInfo, storage.uploader, symlinks, devices, allocator, setAttributes, clock.SystemClock)
+			ctrl := gomock.NewController(test)
+			var nextID atomic.Uint64
+			workspace, err := builder.NewPersistentWorkerWorkspace(context.Background(), builder.NewSharedBuildDirectoryCreator(builder.NewRootBuildDirectoryCreator(buildDirectory), &nextID, false), pool.EmptyFilePool, "work", []string{"work/compiler"}, nil)
+			require.NoError(test, err)
+			defer func() {
+				require.NoError(test, workspace.Close(context.Background(), func(context.Context) error { return nil }))
+			}()
+			toolDigest := storage.addBytes([]byte("compiler"))
+			evilDigest := storage.addBytes([]byte("evil replacement"))
+			toolFile := &remoteexecution.FileNode{Name: "compiler", Digest: toolDigest.GetProto(), IsExecutable: true}
+			sourceDigest := storage.addBytes([]byte("first"))
+			workDigest := storage.addDirectory(&remoteexecution.Directory{Files: []*remoteexecution.FileNode{toolFile, {Name: "source", Digest: sourceDigest.GetProto()}}})
+			rootDigest := storage.addDirectory(&remoteexecution.Directory{Directories: []*remoteexecution.DirectoryNode{{Name: "work", Digest: workDigest.GetProto()}}})
+			outputs := persistentWorkspaceTestOutputs(test, "work")
+			firstLease, err := workspace.Prepare(context.Background(), rootDigest, outputs)
+			require.NoError(test, err)
+			firstLease.Release()
+
+			// Locate the preserved tool leaf and replace it with a CAS leaf
+			// announcing a different digest, simulating an action that
+			// overwrote the tool file in place.
+			sessionChild, err := rootDirectory.LookupChild(path.MustNewComponent(workspace.GetBuildDirectoryPath().GetUNIXString()))
+			require.NoError(test, err)
+			sessionDirectory, _ := sessionChild.GetPair()
+			inputChild, err := sessionDirectory.LookupChild(path.MustNewComponent("root"))
+			require.NoError(test, err)
+			inputDirectory, _ := inputChild.GetPair()
+			workChild, err := inputDirectory.LookupChild(path.MustNewComponent("work"))
+			require.NoError(test, err)
+			workDirectory, _ := workChild.GetPair()
+			_, removeStatus := workDirectory.VirtualRemove(context.Background(), path.MustNewComponent("compiler"), false, true)
+			require.Equal(test, virtual.StatusOK, removeStatus)
+			casFileFactory := virtual.NewBlobAccessCASFileFactory(context.Background(), storage.readInfo, mock.NewMockErrorLogger(ctrl))
+			evilLeaf := casFileFactory.LookupFile(evilDigest, true, nil)
+			var linkAttributes virtual.Attributes
+			_, linkStatus := workDirectory.VirtualLink(context.Background(), path.MustNewComponent("compiler"), evilLeaf, 0, &linkAttributes)
+			require.Equal(test, virtual.StatusOK, linkStatus)
+			// Remove the original blob so that re-materialization could not
+			// silently succeed either.
+			delete(storage.contents, toolDigest)
+
+			_, err = workspace.Prepare(context.Background(), rootDigest, outputs)
+			require.Error(test, err)
+			require.Equal(test, codes.FailedPrecondition, status.Code(err))
+
+			// The session must be retired: a subsequent Prepare is rejected.
+			_, err = workspace.Prepare(context.Background(), rootDigest, outputs)
+			require.Error(test, err)
+		})
+	}
+}
+
 type persistentWorkspaceHookDirectory struct {
 	builder.BuildDirectory
 	logger util.ErrorLogger
