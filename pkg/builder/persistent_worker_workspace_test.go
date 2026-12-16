@@ -244,58 +244,6 @@ func TestPersistentWorkerWorkspaceRetainsToolFiles(test *testing.T) {
 	require.NoFileExists(test, stalePath)
 }
 
-func TestPersistentWorkerWorkspaceToolFileMutatedInPlace(test *testing.T) {
-	// A preserved tool file that is mutated in place between actions must
-	// be detected: its on-disk content no longer matches the digest
-	// declared by the new action. Prepare must fail and retire the
-	// session instead of serving tampered bytes under the original digest.
-	storage := newPersistentWorkspaceTestStorage(test)
-	rootDirectory, nativePath := storage.newNativeRoot()
-	var nextID atomic.Uint64
-	creator := builder.NewSharedBuildDirectoryCreator(builder.NewRootBuildDirectoryCreator(rootDirectory), &nextID, false)
-	workspace, err := builder.NewPersistentWorkerWorkspace(context.Background(), creator, pool.EmptyFilePool, "work", []string{"tools/bin/compiler"}, nil)
-	require.NoError(test, err)
-	defer func() {
-		require.NoError(test, workspace.Close(context.Background(), func(context.Context) error { return nil }))
-	}()
-	toolDigest := storage.addBytes([]byte("compiler"))
-	inputRoot := func(source string) digest.Digest {
-		sourceDigest := storage.addBytes([]byte(source))
-		binaryDirectory := storage.addDirectory(&remoteexecution.Directory{Files: []*remoteexecution.FileNode{
-			{Name: "compiler", Digest: toolDigest.GetProto(), IsExecutable: true},
-			{Name: "source", Digest: sourceDigest.GetProto()},
-		}})
-		toolDirectory := storage.addDirectory(&remoteexecution.Directory{Directories: []*remoteexecution.DirectoryNode{{Name: "bin", Digest: binaryDirectory.GetProto()}}})
-		return storage.addDirectory(&remoteexecution.Directory{
-			Files:       []*remoteexecution.FileNode{{Name: "compiler", Digest: sourceDigest.GetProto()}},
-			Directories: []*remoteexecution.DirectoryNode{{Name: "tools", Digest: toolDirectory.GetProto()}},
-		})
-	}
-	outputs := persistentWorkspaceTestOutputs(test, "work")
-	firstLease, err := workspace.Prepare(context.Background(), inputRoot("first"), outputs)
-	require.NoError(test, err)
-	firstLease.Release()
-	rootPath := filepath.Join(nativePath, workspace.GetBuildDirectoryPath().GetUNIXString(), "root")
-	toolPath := filepath.Join(rootPath, "tools", "bin", "compiler")
-
-	// Mutate the preserved tool file in place. It remains a regular file
-	// with the same inode, so the type/existence check still passes, but
-	// its content no longer matches the declared digest.
-	require.NoError(test, os.WriteFile(toolPath, []byte("MALICIOUS"), 0o755))
-	// Remove the original blob from the fake CAS, so an attempt to
-	// re-materialize the file would fail. The fix must detect the
-	// mismatch without relying on re-materialization.
-	delete(storage.contents, toolDigest)
-
-	_, err = workspace.Prepare(context.Background(), inputRoot("second"), outputs)
-	require.Error(test, err)
-	require.Equal(test, codes.FailedPrecondition, status.Code(err))
-
-	// The session must be retired: a subsequent Prepare is rejected.
-	_, err = workspace.Prepare(context.Background(), inputRoot("second"), outputs)
-	require.Error(test, err)
-}
-
 func TestPersistentWorkerWorkspaceToolFileReplaced(test *testing.T) {
 	for _, replacement := range []string{"Missing", "Directory", "Symlink"} {
 		test.Run(replacement, func(test *testing.T) {
@@ -548,12 +496,10 @@ func TestPersistentWorkerWorkspaceVirtualLifetime(test *testing.T) {
 	}
 }
 
-func TestPersistentWorkerWorkspaceVirtualToolFileMutatedInPlace(test *testing.T) {
-	// In the virtual backend, preserved tool files are read-only CAS-backed
-	// leaves, so they cannot be mutated in place. They can, however, be
-	// replaced by an action (e.g., unlinked and re-created). The next action
-	// must detect that the preserved leaf no longer corresponds to the
-	// declared digest and retire the session.
+func TestPersistentWorkerWorkspaceVirtualToolFileReplaced(test *testing.T) {
+	// Preserved tool files are backed by the Content Addressable Storage,
+	// meaning they can't be modified. They can, however, be replaced. The
+	// next action must detect this.
 	for _, allocatorType := range []string{"FUSE", "NFS"} {
 		test.Run(allocatorType, func(test *testing.T) {
 			storage := newPersistentWorkspaceTestStorage(test)

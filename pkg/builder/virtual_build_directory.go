@@ -140,6 +140,45 @@ func (d *virtualBuildDirectory) MergeDirectoryContents(ctx context.Context, erro
 	return mergeVirtualBuildDirectoryContents(ctx, d.PrepopulatedDirectory, initialContentsFetcher, nil, preservedFiles)
 }
 
+// verifyPreservedLeaf checks that a tool input of a persistent worker that
+// was preserved still corresponds to the one that the new action declares,
+// which is represented by newLeaf. Files backed by the Content Addressable
+// Storage can't be modified, but a previous action may have replaced them.
+//
+// There is no equivalent for native build directories. Those would need to
+// hash every tool input for every action. It would also not be sufficient,
+// as files are hardlinked from a cache. If a file is modified in place, the
+// input root of the next session would contain the same modification.
+func verifyPreservedLeaf(ctx context.Context, directory virtual.PrepopulatedDirectory, name path.Component, newLeaf virtual.LinkableLeaf) error {
+	newDigests := virtual.ApplyGetContainingDigests{Context: ctx}
+	if !newLeaf.VirtualApply(&newDigests) || newDigests.Err != nil {
+		return status.Error(codes.Internal, "Persistent worker tool input is not backed by a Content Addressable Storage object")
+	}
+	newDigest, newOK := newDigests.ContainingDigests.First()
+	if !newOK || newDigests.ContainingDigests.Length() != 1 {
+		return status.Error(codes.Internal, "Persistent worker tool input has no declared digest")
+	}
+
+	existingChild, err := directory.LookupChild(name)
+	if err != nil {
+		return util.StatusWrapWithCode(err, codes.FailedPrecondition, "Persistent worker preserved tool input was removed")
+	}
+	_, existingLeaf := existingChild.GetPair()
+	if existingLeaf == nil {
+		return status.Error(codes.FailedPrecondition, "Persistent worker preserved tool input was replaced by a directory")
+	}
+	existingDigests := virtual.ApplyGetContainingDigests{Context: ctx}
+	if !existingLeaf.VirtualApply(&existingDigests) || existingDigests.Err != nil {
+		return status.Error(codes.FailedPrecondition, "Persistent worker preserved tool input content does not match declared digest")
+	}
+	existingDigest, existingOK := existingDigests.ContainingDigests.First()
+	if !existingOK || existingDigests.ContainingDigests.Length() != 1 ||
+		existingDigest.GetKey(digest.KeyWithInstance) != newDigest.GetKey(digest.KeyWithInstance) {
+		return status.Error(codes.FailedPrecondition, "Persistent worker preserved tool input content does not match declared digest")
+	}
+	return nil
+}
+
 func mergeVirtualBuildDirectoryContents(ctx context.Context, directory virtual.PrepopulatedDirectory, fetcher virtual.InitialContentsFetcher, pathTrace *path.Trace, preservedFiles map[string]struct{}) error {
 	children, err := fetcher.FetchContents(func(name path.Component) virtual.FileReadMonitor { return nil })
 	if err != nil {
@@ -157,11 +196,7 @@ func mergeVirtualBuildDirectoryContents(ctx context.Context, directory virtual.P
 		childFetcher, leaf := child.GetPair()
 		if childFetcher == nil {
 			if _, ok := preservedFiles[childPath.GetUNIXString()]; ok {
-				// The leaf preserved from the previous action is kept in
-				// place. Verify that it still corresponds to the tool
-				// input declared by the new action, so that a replaced
-				// or tampered leaf does not cause incorrect digest claims.
-				if err := verifyPreservedLeafContent(ctx, directory, name, leaf); err != nil {
+				if err := verifyPreservedLeaf(ctx, directory, name, leaf); err != nil {
 					return util.StatusWrapf(err, "Failed to verify persistent worker tool input %#v", childPath.GetUNIXString())
 				}
 				leaf.Unlink()
