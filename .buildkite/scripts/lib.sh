@@ -71,12 +71,15 @@ registry_login() {
   done
 }
 
-# Refuse to release anything but a commit of main, in a build that was started
-# for that purpose. Sets RELEASE_VERSION's validated value.
+# Refuse to release anything but a commit of main, in a build that someone
+# started in Buildkite's UI. Only such builds can sign, so any other would
+# publish images without a signature.
 require_release_build() {
   [[ "${BUILDKITE_PULL_REQUEST:-false}" == "false" ]] || die "refusing to release a pull request build"
   [[ -z "${BUILDKITE_TAG:-}" ]] || die "refusing to release a tag build: start a build of main instead"
   [[ "${BUILDKITE_BRANCH:-}" == "main" ]] || die "refusing to release branch '${BUILDKITE_BRANCH:-}': only main can be released"
+  [[ "${BUILDKITE_SOURCE:-}" == "ui" ]] ||
+    die "refusing to release a build started by '${BUILDKITE_SOURCE:-}': start it in Buildkite's UI"
   [[ "${RELEASE_VERSION:-}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
     die "RELEASE_VERSION is '${RELEASE_VERSION:-}', but must have the form vX.Y.Z"
   [[ "$(git rev-parse HEAD)" == "${BUILDKITE_COMMIT:?}" ]] || die "the checkout doesn't match the build's commit"

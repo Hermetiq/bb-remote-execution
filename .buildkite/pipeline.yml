@@ -12,17 +12,17 @@
 # and <tag> has upstream's YYYYMMDDThhmmssZ-<commit> form (see
 # hermetiq/BUILD.bazel).
 #
-# To release the images publicly, start a build of main by hand, with the
-# environment variable RELEASE_VERSION=vX.Y.Z. After the steps above, it copies
-# that commit's images to the PUBLIC registry as
+# To release the images publicly, start a build of main in Buildkite's UI, with
+# the environment variable RELEASE_VERSION=vX.Y.Z. After the steps above, it
+# copies that commit's images to the PUBLIC registry as
 #   us-docker.pkg.dev/hermetiq-cloud/hermetiq-public/<image>:vX.Y.Z
 # and signs them. Public tags can't be moved, so every release needs a new
 # version.
 #
 # The pipeline slug MUST be `bb-remote-execution`, and the signing step's key
 # `sign-release-images`: the WIF provider only lets main-branch builds of that
-# slug impersonate bk-bb-remote-execution, and only that step of them
-# bk-buildbarn-image-sign (cloud-native pulumi-iac/buildkite-oidc).
+# slug impersonate bk-bb-remote-execution, and only that step of those started
+# in the UI bk-buildbarn-image-sign (cloud-native pulumi-iac/buildkite-oidc).
 
 agents:
   queue: "linux-medium"

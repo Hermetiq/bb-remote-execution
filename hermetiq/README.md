@@ -30,7 +30,7 @@ bb-storage, update that commit.
 
 ### Public releases
 
-Start a build of `main` in Buildkite by hand, with this environment variable:
+Start a build of `main` in Buildkite's UI, with this environment variable:
 
 ```
 RELEASE_VERSION=vX.Y.Z
@@ -61,7 +61,8 @@ GitHub Actions should stay disabled for this repository.
    `bb-remote-execution` pipeline to impersonate it.
 2. Provision the `bk-buildbarn-image-sign` service account, which may sign with
    the key of Hermetiq's public images. Allow only the `sign-release-images`
-   step of `main` builds of the pipeline to impersonate it.
+   step of `main` builds that were started in the UI to impersonate it. Do this
+   before the first release: without it, images are published but not signed.
 3. Create the Buildkite pipeline with the slug `bb-remote-execution` for
    `git@github.com:Hermetiq/bb-remote-execution.git`, with the usual
    `buildkite-agent pipeline upload` step.
