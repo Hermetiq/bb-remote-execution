@@ -162,8 +162,30 @@ func (sessionPool *PersistentWorkerSessionPool) acquire(ctx context.Context, com
 	if err != nil {
 		return nil, err
 	}
+	if session.workspace != nil && session.sessionCreationUncertain {
+		// An ambiguous CreateSession failure left the creation
+		// outcome unknown. The workspace is retained, as a live
+		// worker process might still be using its files, so it must
+		// not be retired: a non-forced stop would fail, and a failed
+		// workspace.Close permanently forbids further Prepare calls
+		// (matching the contract "a failed stop retains the workspace
+		// and may be retried"). Instead the session is handed back to
+		// createProcess, which reattempts CreateSession on the same
+		// workspace. This is only valid for a compatible command, as
+		// the workspace was set up for this compatibility key.
+		if session.compatibilityKey == compatibilityKey {
+			session.retiring = false
+			return session, nil
+		}
+		// A mismatched command cannot reuse the workspace, and retiring
+		// it is impossible without wedging it. Fail this acquire and
+		// return the place, leaving the uncertain workspace intact for
+		// the matching command to retry or for shutdown to resolve.
+		sessionPool.release(session)
+		return nil, status.Error(codes.FailedPrecondition, "Persistent worker session has an uncertain creation outcome for a different command")
+	}
 	if session.workspace != nil && (session.isUnusable() || session.compatibilityKey != compatibilityKey) {
-		if err := session.retireWithTimeout(ctx); err != nil {
+		if err := session.retireWithTimeout(ctx, false); err != nil {
 			sessionPool.release(session)
 			return nil, err
 		}
@@ -178,12 +200,14 @@ func (sessionPool *PersistentWorkerSessionPool) release(session *persistentWorke
 }
 
 // takeUnusable removes an idle session from the pool whose process can no
-// longer be used, skipping ones that have already been attempted.
+// longer be used, skipping ones that have already been attempted. Sessions
+// whose creation outcome is unknown are skipped, as they are retried by
+// createProcess rather than retired.
 func (sessionPool *PersistentWorkerSessionPool) takeUnusable(attempted map[*persistentWorkerSession]struct{}) *persistentWorkerSession {
 	sessionPool.lock.Lock()
 	defer sessionPool.lock.Unlock()
 	for index, session := range sessionPool.idle {
-		if _, ok := attempted[session]; !ok && session.workspace != nil && session.isUnusable() {
+		if _, ok := attempted[session]; !ok && session.workspace != nil && session.isUnusable() && !session.sessionCreationUncertain {
 			sessionPool.idle = slices.Delete(sessionPool.idle, index, index+1)
 			return session
 		}
@@ -204,7 +228,7 @@ func (sessionPool *PersistentWorkerSessionPool) checkReadiness(ctx context.Conte
 			break
 		}
 		attempted[session] = struct{}{}
-		if err := session.retireWithTimeout(ctx); err != nil {
+		if err := session.retireWithTimeout(ctx, false); err != nil {
 			retireErrors = append(retireErrors, err)
 		}
 		sessionPool.release(session)
@@ -240,14 +264,17 @@ func (sessionPool *PersistentWorkerSessionPool) close(ctx context.Context) error
 	sessionPool.lock.Unlock()
 
 	// Stop all processes in parallel, so that the time needed to shut
-	// down does not depend on the size of the pool.
+	// down does not depend on the size of the pool. Sessions whose
+	// creation outcome is unknown are force-resolved: the pool's lifetime
+	// is ending, so no worker can outlive it, and leaving them would leak
+	// their workspace's build directory forever.
 	closeErrors := make([]error, len(sessions))
 	var wait sync.WaitGroup
 	for index, session := range sessions {
 		wait.Add(1)
 		go func() {
 			defer wait.Done()
-			closeErrors[index] = session.retireWithTimeout(ctx)
+			closeErrors[index] = session.retireWithTimeout(ctx, true)
 			sessionPool.release(session)
 		}()
 	}
@@ -338,10 +365,18 @@ func (session *persistentWorkerSession) forgetProcess() {
 	session.sessionID = ""
 }
 
-func (session *persistentWorkerSession) stopProcess(ctx context.Context) error {
-	if session.sessionCreationUncertain {
+// stopProcess stops the session's process. An ambiguous CreateSession
+// failure leaves sessionCreationUncertain set, meaning a live worker
+// process might still be using the workspace's files. Retirement (which
+// deletes those files) is therefore refused unless force is true, which
+// is only permitted at pool shutdown where no worker can outlive the
+// pool. A non-forced stop leaves the workspace intact so that
+// createProcess can retry CreateSession on it.
+func (session *persistentWorkerSession) stopProcess(ctx context.Context, force bool) error {
+	if session.sessionCreationUncertain && !force {
 		return status.Error(codes.FailedPrecondition, "Cannot retire a session whose creation outcome is unknown")
 	}
+	session.sessionCreationUncertain = false
 	if session.sessionID != "" {
 		if _, err := session.pool.runner.CloseSession(ctx, &runner_pb.SessionRequest{SessionId: session.sessionID}); err != nil {
 			return util.StatusWrap(err, "Failed to stop persistent worker session")
@@ -352,15 +387,20 @@ func (session *persistentWorkerSession) stopProcess(ctx context.Context) error {
 }
 
 // retireWithTimeout stops the session's process and removes its workspace.
-// The place in the pool can be reused afterwards.
-func (session *persistentWorkerSession) retireWithTimeout(ctx context.Context) error {
+// The place in the pool can be reused afterwards. force permits retiring a
+// session whose creation outcome is unknown; it must only be used at pool
+// shutdown, where deleting the workspace is safe because no worker can
+// outlive the pool's lifetime context.
+func (session *persistentWorkerSession) retireWithTimeout(ctx context.Context, force bool) error {
 	if session.workspace == nil {
 		return nil
 	}
 	cleanupContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), session.pool.sessionCleanupTimeout)
 	defer cancel()
 	session.retiring = true
-	if err := session.workspace.Close(cleanupContext, session.stopProcess); err != nil {
+	if err := session.workspace.Close(cleanupContext, func(ctx context.Context) error {
+		return session.stopProcess(ctx, force)
+	}); err != nil {
 		return util.StatusWrap(err, "Failed to retire persistent worker workspace")
 	}
 	session.workspace = nil

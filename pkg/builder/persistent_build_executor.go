@@ -222,7 +222,7 @@ func (executor *PersistentBuildExecutor) Execute(ctx context.Context, filePool p
 		if retire || session.workspace.context.Err() != nil {
 			session.retiring = true
 			if !cleanupFailed {
-				if err := session.retireWithTimeout(ctx); err != nil {
+				if err := session.retireWithTimeout(ctx, false); err != nil {
 					attachErrorToExecuteResponse(response, err)
 				}
 			}
@@ -255,7 +255,7 @@ func (executor *PersistentBuildExecutor) Execute(ctx context.Context, filePool p
 	attachExecutionResult(executionContext, response, workResponse.GetExitCode(), runResponse.GetResourceUsage(), executionError, session.workspace.GetIOError())
 	if executionError != nil || session.workspace.context.Err() != nil {
 		cleanupContext, cancelCleanup := context.WithTimeout(context.WithoutCancel(ctx), executor.sessionPool.sessionCleanupTimeout)
-		err := session.stopProcess(cleanupContext)
+		err := session.stopProcess(cleanupContext, false)
 		cancelCleanup()
 		if err != nil {
 			cleanupFailed = true
