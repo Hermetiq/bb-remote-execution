@@ -111,6 +111,14 @@ type PrepopulatedDirectory interface {
 	// Addressable Storage at the start of the build.
 	FilterChildren(childFilter ChildFilter) error
 
+	// ReadDirAll returns information about all children of the
+	// directory, including those that are hidden from ReadDir() by the
+	// filesystem's hidden files matcher (e.g. NFS .nfs* or macOS ._*
+	// files). Callers that need to enumerate every entry for cleanup
+	// purposes should use this method instead of ReadDir(), so that
+	// hidden leaves are not silently retained.
+	ReadDirAll() ([]filesystem.FileInfo, error)
+
 	// Functions inherited from filesystem.Directory.
 	ReadDir() ([]filesystem.FileInfo, error)
 	RemoveAll(name path.Component) error

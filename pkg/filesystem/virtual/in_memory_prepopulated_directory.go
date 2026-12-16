@@ -421,6 +421,14 @@ func (i *inMemoryPrepopulatedDirectory) LookupAllChildren() ([]DirectoryPrepopul
 }
 
 func (i *inMemoryPrepopulatedDirectory) ReadDir() ([]filesystem.FileInfo, error) {
+	return i.readDir(i.subtree.filesystem.hiddenFilesMatcher)
+}
+
+func (i *inMemoryPrepopulatedDirectory) ReadDirAll() ([]filesystem.FileInfo, error) {
+	return i.readDir(func(string) bool { return false })
+}
+
+func (i *inMemoryPrepopulatedDirectory) readDir(hiddenFilesMatcher StringMatcher) ([]filesystem.FileInfo, error) {
 	i.lock.Lock()
 	defer i.lock.Unlock()
 
@@ -434,7 +442,7 @@ func (i *inMemoryPrepopulatedDirectory) ReadDir() ([]filesystem.FileInfo, error)
 		if directory, leaf := entry.child.GetPair(); directory != nil {
 			entries = append(entries,
 				filesystem.NewFileInfo(entry.name, filesystem.FileTypeDirectory, false))
-		} else if !i.subtree.filesystem.hiddenFilesMatcher(entry.name.String()) {
+		} else if !hiddenFilesMatcher(entry.name.String()) {
 			entries = append(entries, GetFileInfo(entry.name, leaf))
 		}
 	}

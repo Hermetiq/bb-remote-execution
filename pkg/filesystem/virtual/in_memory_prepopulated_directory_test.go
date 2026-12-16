@@ -206,18 +206,34 @@ func TestInMemoryPrepopulatedDirectoryReadDir(t *testing.T) {
 	}, false))
 
 	// Validate directory listing.
+	getAttributes := func(ctx context.Context, requested virtual.AttributesMask, attributes *virtual.Attributes) {
+		attributes.SetFileType(filesystem.FileTypeRegularFile)
+		attributes.SetPermissions(virtual.PermissionsRead)
+	}
 	leaf1.EXPECT().VirtualGetAttributes(
 		gomock.Any(),
 		virtual.AttributesMaskFileType|virtual.AttributesMaskPermissions,
 		gomock.Any(),
-	).Do(func(ctx context.Context, requested virtual.AttributesMask, attributes *virtual.Attributes) {
-		attributes.SetFileType(filesystem.FileTypeRegularFile)
-		attributes.SetPermissions(virtual.PermissionsRead)
-	})
+	).Do(getAttributes).Times(2)
 	files, err := d.ReadDir()
 	require.NoError(t, err)
 	require.Equal(t, files,
 		[]filesystem.FileInfo{
+			filesystem.NewFileInfo(path.MustNewComponent("directory"), filesystem.FileTypeDirectory, false),
+			filesystem.NewFileInfo(path.MustNewComponent("file"), filesystem.FileTypeRegularFile, false),
+		})
+
+	// ReadDirAll() should also return hidden files.
+	leaf2.EXPECT().VirtualGetAttributes(
+		gomock.Any(),
+		virtual.AttributesMaskFileType|virtual.AttributesMaskPermissions,
+		gomock.Any(),
+	).Do(getAttributes)
+	files, err = d.ReadDirAll()
+	require.NoError(t, err)
+	require.Equal(t, files,
+		[]filesystem.FileInfo{
+			filesystem.NewFileInfo(path.MustNewComponent("._hidden_file"), filesystem.FileTypeRegularFile, false),
 			filesystem.NewFileInfo(path.MustNewComponent("directory"), filesystem.FileTypeDirectory, false),
 			filesystem.NewFileInfo(path.MustNewComponent("file"), filesystem.FileTypeRegularFile, false),
 		})
