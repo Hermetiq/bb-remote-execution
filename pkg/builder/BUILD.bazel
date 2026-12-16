@@ -30,6 +30,7 @@ go_library(
         "persistent_worker_session_pool.go",
         "persistent_worker_workspace.go",
         "prefetching_build_executor.go",
+        "preserved_file_digest.go",
         "root_build_directory_creator.go",
         "shared_build_directory_creator.go",
         "storage_flushing_build_executor.go",

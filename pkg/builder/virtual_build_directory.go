@@ -137,10 +137,10 @@ func (d *virtualBuildDirectory) MergeDirectoryContents(ctx context.Context, erro
 	if monitor != nil {
 		initialContentsFetcher = virtual.NewAccessMonitoringInitialContentsFetcher(initialContentsFetcher, monitor)
 	}
-	return mergeVirtualBuildDirectoryContents(d.PrepopulatedDirectory, initialContentsFetcher, nil, preservedFiles)
+	return mergeVirtualBuildDirectoryContents(ctx, d.PrepopulatedDirectory, initialContentsFetcher, nil, preservedFiles)
 }
 
-func mergeVirtualBuildDirectoryContents(directory virtual.PrepopulatedDirectory, fetcher virtual.InitialContentsFetcher, pathTrace *path.Trace, preservedFiles map[string]struct{}) error {
+func mergeVirtualBuildDirectoryContents(ctx context.Context, directory virtual.PrepopulatedDirectory, fetcher virtual.InitialContentsFetcher, pathTrace *path.Trace, preservedFiles map[string]struct{}) error {
 	children, err := fetcher.FetchContents(func(name path.Component) virtual.FileReadMonitor { return nil })
 	if err != nil {
 		return err
@@ -157,6 +157,13 @@ func mergeVirtualBuildDirectoryContents(directory virtual.PrepopulatedDirectory,
 		childFetcher, leaf := child.GetPair()
 		if childFetcher == nil {
 			if _, ok := preservedFiles[childPath.GetUNIXString()]; ok {
+				// The leaf preserved from the previous action is kept in
+				// place. Verify that it still corresponds to the tool
+				// input declared by the new action, so that a replaced
+				// or tampered leaf does not cause incorrect digest claims.
+				if err := verifyPreservedLeafContent(ctx, directory, name, leaf); err != nil {
+					return util.StatusWrapf(err, "Failed to verify persistent worker tool input %#v", childPath.GetUNIXString())
+				}
 				leaf.Unlink()
 				delete(children, name)
 			}
@@ -173,7 +180,7 @@ func mergeVirtualBuildDirectoryContents(directory virtual.PrepopulatedDirectory,
 		if existingDirectory == nil {
 			return syscall.ENOTDIR
 		}
-		if err := mergeVirtualBuildDirectoryContents(existingDirectory, childFetcher, childPath, preservedFiles); err != nil {
+		if err := mergeVirtualBuildDirectoryContents(ctx, existingDirectory, childFetcher, childPath, preservedFiles); err != nil {
 			return err
 		}
 		delete(children, name)

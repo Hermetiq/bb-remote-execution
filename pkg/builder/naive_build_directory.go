@@ -99,6 +99,13 @@ func (d *naiveBuildDirectory) mergeDirectoryContents(ctx context.Context, group 
 			return util.StatusWrapf(err, "Failed to extract digest for input file %#v", childPathTrace.GetUNIXString())
 		}
 		if _, ok := preservedFiles[childPathTrace.GetUNIXString()]; ok {
+			// The on-disk file is retained from the previous action.
+			// Verify that its content still matches the digest declared
+			// by the new action, so that an in-place mutation does not
+			// cause tampered bytes to be served under the original digest.
+			if err := verifyPreservedFileContent(inputDirectory, component, childDigest); err != nil {
+				return util.StatusWrapf(err, "Failed to verify persistent worker tool input %#v", childPathTrace.GetUNIXString())
+			}
 			continue
 		}
 
