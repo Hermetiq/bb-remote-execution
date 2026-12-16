@@ -5,6 +5,9 @@
 # this repository's .bazelversion is honoured. Bazel's output root lives in
 # .bkcache, which the step's `cache:` volume keeps across builds.
 #
+# If BAZEL_WORKSPACE is set to a directory below .bkcache, Bazel runs there
+# instead of in this repository.
+#
 # If REGISTRY_DOCKER_CONFIG is set, that Docker configuration directory is
 # made available to Bazel, so that image pushes can authenticate.
 set -euo pipefail
@@ -13,10 +16,14 @@ GO_IMAGE="${CI_GO_IMAGE:-us-docker.pkg.dev/hermetiq-cloud/hermetiq-public/ci-go:
 REPO_ROOT="$(pwd)"
 CACHE_ROOT="${REPO_ROOT}/.bkcache"
 mkdir -p "${CACHE_ROOT}"
+WORKSPACE="/src"
+if [[ -n "${BAZEL_WORKSPACE:-}" ]]; then
+  WORKSPACE="/bkcache/${BAZEL_WORKSPACE#.bkcache/}"
+fi
 
 docker_flags=(
   --rm --platform linux/amd64
-  --volume "${REPO_ROOT}:/src" --workdir /src
+  --volume "${REPO_ROOT}:/src" --workdir "${WORKSPACE}"
   # Docker resolves the host-side .bkcache symlink (when a cache volume is
   # attached) at mount time, so mount it directly rather than through /src.
   --volume "${CACHE_ROOT}:/bkcache"
