@@ -10,7 +10,6 @@ import (
 	remoteexecution "github.com/bazelbuild/remote-apis/build/bazel/remote/execution/v2"
 	"github.com/buildbarn/bb-remote-execution/internal/mock"
 	"github.com/buildbarn/bb-remote-execution/pkg/builder"
-	"github.com/buildbarn/bb-remote-execution/pkg/cleaner"
 	"github.com/buildbarn/bb-storage/pkg/digest"
 	"github.com/buildbarn/bb-storage/pkg/filesystem/path"
 	"github.com/buildbarn/bb-storage/pkg/testutil"
@@ -300,13 +299,11 @@ func TestSharedBuildDirectoryCreatorLeftoverDirectoryForceUnstable(t *testing.T)
 	require.NoError(t, err)
 }
 
-func TestSharedBuildDirectoryCreatorStaleLeftoverRetried(t *testing.T) {
+func TestSharedBuildDirectoryCreatorLeftoverDirectory(t *testing.T) {
 	ctrl, ctx := gomock.WithContext(context.Background(), t)
 
-	// A stale leftover from a previous execution whose Close() failed to
-	// RemoveAll it surfaces as an "already exists" error from Mkdir. The
-	// leftover must be removed and creation retried, instead of wedging the
-	// action with codes.Internal.
+	// If subdirectories that could not be removed are still present,
+	// the next number that is free should be used.
 	baseBuildDirectoryCreator := mock.NewMockBuildDirectoryCreator(ctrl)
 	baseBuildDirectory := mock.NewMockBuildDirectory(ctrl)
 	baseBuildDirectoryPath := (*path.Trace)(nil).Append(path.MustNewComponent("base-directory"))
@@ -315,152 +312,49 @@ func TestSharedBuildDirectoryCreatorStaleLeftoverRetried(t *testing.T) {
 		Return(baseBuildDirectory, baseBuildDirectoryPath, nil)
 	gomock.InOrder(
 		baseBuildDirectory.EXPECT().Mkdir(path.MustNewComponent("e3b0c44298fc1c14"), os.FileMode(0o777)).Return(os.ErrExist),
-		baseBuildDirectory.EXPECT().RemoveAll(path.MustNewComponent("e3b0c44298fc1c14")).Return(nil),
-		baseBuildDirectory.EXPECT().Mkdir(path.MustNewComponent("e3b0c44298fc1c14"), os.FileMode(0o777)).Return(nil),
+		baseBuildDirectory.EXPECT().Mkdir(path.MustNewComponent("1"), os.FileMode(0o777)).Return(os.ErrExist),
+		baseBuildDirectory.EXPECT().Mkdir(path.MustNewComponent("2"), os.FileMode(0o777)),
 	)
 	subDirectory := mock.NewMockBuildDirectory(ctrl)
-	baseBuildDirectory.EXPECT().EnterBuildDirectory(path.MustNewComponent("e3b0c44298fc1c14")).Return(subDirectory, nil)
+	baseBuildDirectory.EXPECT().EnterBuildDirectory(path.MustNewComponent("2")).Return(subDirectory, nil)
 
 	var nextParallelActionID atomic.Uint64
 	buildDirectoryCreator := builder.NewSharedBuildDirectoryCreator(baseBuildDirectoryCreator, &nextParallelActionID, false)
-	buildDirectory, _, err := buildDirectoryCreator.GetBuildDirectory(ctx, &actionDigest)
+	buildDirectory, buildDirectoryPath, err := buildDirectoryCreator.GetBuildDirectory(ctx, &actionDigest)
 	require.NoError(t, err)
-	require.NotNil(t, buildDirectory)
-}
+	require.Equal(t, baseBuildDirectoryPath.Append(path.MustNewComponent("2")), buildDirectoryPath)
 
-func TestSharedBuildDirectoryCreatorStaleLeftoverRemoveAllFails(t *testing.T) {
-	ctrl, ctx := gomock.WithContext(context.Background(), t)
-
-	// If the stale leftover cannot be removed, a clear Internal error is
-	// returned instead of the opaque "Failed to create build directory".
-	baseBuildDirectoryCreator := mock.NewMockBuildDirectoryCreator(ctrl)
-	baseBuildDirectory := mock.NewMockBuildDirectory(ctrl)
-	baseBuildDirectoryPath := (*path.Trace)(nil).Append(path.MustNewComponent("base-directory"))
-	actionDigest := digest.MustNewDigest("debian8", remoteexecution.DigestFunction_SHA256, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", 0)
-	baseBuildDirectoryCreator.EXPECT().GetBuildDirectory(ctx, &actionDigest).
-		Return(baseBuildDirectory, baseBuildDirectoryPath, nil)
-	gomock.InOrder(
-		baseBuildDirectory.EXPECT().Mkdir(path.MustNewComponent("e3b0c44298fc1c14"), os.FileMode(0o777)).Return(os.ErrExist),
-		baseBuildDirectory.EXPECT().RemoveAll(path.MustNewComponent("e3b0c44298fc1c14")).Return(status.Error(codes.PermissionDenied, "Directory is owned by another user")),
-	)
+	subDirectory.EXPECT().Close()
+	baseBuildDirectory.EXPECT().RemoveAll(path.MustNewComponent("2"))
 	baseBuildDirectory.EXPECT().Close()
-
-	var nextParallelActionID atomic.Uint64
-	buildDirectoryCreator := builder.NewSharedBuildDirectoryCreator(baseBuildDirectoryCreator, &nextParallelActionID, false)
-	_, _, err := buildDirectoryCreator.GetBuildDirectory(ctx, &actionDigest)
-	testutil.RequireEqualStatus(t, status.Error(codes.Internal, "Failed to remove stale build directory \"base-directory/e3b0c44298fc1c14\": Directory is owned by another user"), err)
+	require.NoError(t, buildDirectory.Close())
 }
 
-func TestSharedBuildDirectoryCreatorStaleLeftoverRetryMkdirFails(t *testing.T) {
-	ctrl, ctx := gomock.WithContext(context.Background(), t)
-
-	// If the retried Mkdir still fails, the original failure path is taken.
-	baseBuildDirectoryCreator := mock.NewMockBuildDirectoryCreator(ctrl)
-	baseBuildDirectory := mock.NewMockBuildDirectory(ctrl)
-	baseBuildDirectoryPath := (*path.Trace)(nil).Append(path.MustNewComponent("base-directory"))
-	actionDigest := digest.MustNewDigest("debian8", remoteexecution.DigestFunction_SHA256, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", 0)
-	baseBuildDirectoryCreator.EXPECT().GetBuildDirectory(ctx, &actionDigest).
-		Return(baseBuildDirectory, baseBuildDirectoryPath, nil)
-	gomock.InOrder(
-		baseBuildDirectory.EXPECT().Mkdir(path.MustNewComponent("e3b0c44298fc1c14"), os.FileMode(0o777)).Return(os.ErrExist),
-		baseBuildDirectory.EXPECT().RemoveAll(path.MustNewComponent("e3b0c44298fc1c14")).Return(nil),
-		baseBuildDirectory.EXPECT().Mkdir(path.MustNewComponent("e3b0c44298fc1c14"), os.FileMode(0o777)).Return(status.Error(codes.Internal, "No space left on device")),
-	)
-	baseBuildDirectory.EXPECT().Close()
-
-	var nextParallelActionID atomic.Uint64
-	buildDirectoryCreator := builder.NewSharedBuildDirectoryCreator(baseBuildDirectoryCreator, &nextParallelActionID, false)
-	_, _, err := buildDirectoryCreator.GetBuildDirectory(ctx, &actionDigest)
-	testutil.RequireEqualStatus(t, status.Error(codes.Internal, "Failed to create build directory \"base-directory/e3b0c44298fc1c14\": No space left on device"), err)
-}
-
-func TestSharedBuildDirectoryCreatorNonExistentMkdirFailureNotRetried(t *testing.T) {
-	ctrl, ctx := gomock.WithContext(context.Background(), t)
-
-	// A Mkdir failure that is not an "already exists" error must not
-	// trigger a stale-leftover removal: RemoveAll is never called.
-	baseBuildDirectoryCreator := mock.NewMockBuildDirectoryCreator(ctrl)
-	baseBuildDirectory := mock.NewMockBuildDirectory(ctrl)
-	baseBuildDirectoryPath := (*path.Trace)(nil).Append(path.MustNewComponent("base-directory"))
-	actionDigest := digest.MustNewDigest("debian8", remoteexecution.DigestFunction_SHA256, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", 0)
-	baseBuildDirectoryCreator.EXPECT().GetBuildDirectory(ctx, &actionDigest).
-		Return(baseBuildDirectory, baseBuildDirectoryPath, nil)
-	baseBuildDirectory.EXPECT().Mkdir(path.MustNewComponent("e3b0c44298fc1c14"), os.FileMode(0o777)).Return(
-		status.Error(codes.Internal, "No space left on device"),
-	)
-	baseBuildDirectory.EXPECT().Close()
-
-	var nextParallelActionID atomic.Uint64
-	buildDirectoryCreator := builder.NewSharedBuildDirectoryCreator(baseBuildDirectoryCreator, &nextParallelActionID, false)
-	_, _, err := buildDirectoryCreator.GetBuildDirectory(ctx, &actionDigest)
-	testutil.RequireEqualStatus(t, status.Error(codes.Internal, "Failed to create build directory \"base-directory/e3b0c44298fc1c14\": No space left on device"), err)
-}
-
-// failRemoveAllOnceDirectory wraps a BuildDirectory and makes the first
-// RemoveAll of a given component fail, simulating a transient removal
-// failure (e.g. EIO) that leaves the digest-named subdirectory behind.
-type failRemoveAllOnceDirectory struct {
-	builder.BuildDirectory
-	target path.Component
-	calls  atomic.Int32
-}
-
-func (d *failRemoveAllOnceDirectory) RemoveAll(name path.Component) error {
-	if name == d.target && d.calls.Add(1) == 1 {
-		return status.Error(codes.Internal, "Simulated RemoveAll failure")
-	}
-	return d.BuildDirectory.RemoveAll(name)
-}
-
-func TestSharedBuildDirectoryCreatorStaleLeftoverRecoveredWhileIdleInvokerPinned(t *testing.T) {
+func TestSharedBuildDirectoryCreatorDirectoryInUse(t *testing.T) {
+	// Actions may be executed multiple times in parallel, even if the
+	// scheduler is permitted to deduplicate them. For example, the
+	// scheduler may have been restarted, or have concluded that a worker
+	// disappeared. The second execution must not affect the first.
 	storage := newPersistentWorkspaceTestStorage(t)
 	rootDirectory, nativePath := storage.newNativeRoot()
-	digestName := "e3b0c44298fc1c14"
-
-	failingDir := &failRemoveAllOnceDirectory{
-		BuildDirectory: rootDirectory,
-		target:         path.MustNewComponent(digestName),
-	}
-	var cleans atomic.Int32
-	idleInvoker := cleaner.NewIdleInvoker(func(context.Context) error {
-		cleans.Add(1)
-		return nil
-	})
-	creator := builder.NewSharedBuildDirectoryCreator(
-		builder.NewCleanBuildDirectoryCreator(
-			builder.NewRootBuildDirectoryCreator(failingDir),
-			idleInvoker,
-		),
-		&atomic.Uint64{}, false,
-	)
-
+	var nextParallelActionID atomic.Uint64
+	creator := builder.NewSharedBuildDirectoryCreator(builder.NewRootBuildDirectoryCreator(rootDirectory), &nextParallelActionID, false)
 	actionDigest := digest.MustNewDigest("debian8", remoteexecution.DigestFunction_SHA256, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", 0)
-	leftoverPath := filepath.Join(nativePath, digestName)
 
-	// Pin the IdleInvoker by holding a build directory open, mirroring a
-	// parked persistent worker session that starves the cleaner.
-	sessionDir, _, err := creator.GetBuildDirectory(context.Background(), nil)
+	first, firstPath, err := creator.GetBuildDirectory(context.Background(), &actionDigest)
 	require.NoError(t, err)
-	require.Equal(t, int32(1), cleans.Load())
+	require.Equal(t, "e3b0c44298fc1c14", firstPath.GetUNIXString())
+	require.NoError(t, first.Mkdir(path.MustNewComponent("input"), 0o777))
 
-	// First execution: Close() fails to RemoveAll, leaving a stale
-	// digest-named subdirectory behind.
-	dirA, _, err := creator.GetBuildDirectory(context.Background(), &actionDigest)
+	second, secondPath, err := creator.GetBuildDirectory(context.Background(), &actionDigest)
 	require.NoError(t, err)
-	require.Error(t, dirA.Close())
-	_, statErr := os.Stat(leftoverPath)
-	require.NoError(t, statErr)
-	require.Equal(t, int32(1), cleans.Load())
+	require.NoError(t, second.Mkdir(path.MustNewComponent("output"), 0o777))
+	require.DirExists(t, filepath.Join(nativePath, firstPath.GetUNIXString(), "input"))
 
-	// Second execution of the same action must recover, even though the
-	// cleaner is still starved: the stale leftover is removed and the
-	// directory is recreated, instead of wedging on EEXIST.
-	dirB, _, err := creator.GetBuildDirectory(context.Background(), &actionDigest)
+	require.NoError(t, first.Close())
+	require.DirExists(t, filepath.Join(nativePath, secondPath.GetUNIXString(), "output"))
+	require.NoError(t, second.Close())
+	children, err := os.ReadDir(nativePath)
 	require.NoError(t, err)
-	require.Equal(t, int32(1), cleans.Load())
-	require.NoError(t, dirB.Close())
-
-	// Releasing the pin lets the cleaner run again.
-	require.NoError(t, sessionDir.Close())
-	require.Equal(t, int32(2), cleans.Load())
+	require.Empty(t, children)
 }

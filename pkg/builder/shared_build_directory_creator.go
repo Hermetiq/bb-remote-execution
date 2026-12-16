@@ -26,7 +26,8 @@ type sharedBuildDirectoryCreator struct {
 // build directory itself. The subdirectory is either named after the
 // action digest of the build action or uses an incrementing number,
 // based on whether collisions may occur. If forceUnstableNames is
-// set, the subdirectory always uses an incrementing number.
+// set, the subdirectory always uses an incrementing number. This is also
+// done if a subdirectory for the same action already exists.
 //
 // This adapter can be used to add concurrency to a single worker. When
 // executing build actions in parallel, every build action needs its own
@@ -61,7 +62,7 @@ func (dc *sharedBuildDirectoryCreator) GetBuildDirectory(ctx context.Context, ac
 		// same worker.
 		name = strconv.FormatUint(dc.nextParallelActionID.Add(1), 10)
 	} else {
-		// This action is guaranteed not to run in parallel, due
+		// This action is not expected to run in parallel, due
 		// to the scheduler being permitted to deduplicate
 		// execution requests. Use a directory name based on the
 		// action digest. This ensures that the working
@@ -80,9 +81,26 @@ func (dc *sharedBuildDirectoryCreator) GetBuildDirectory(ctx context.Context, ac
 	// Create the subdirectory.
 	childDirectoryName := path.MustNewComponent(name)
 	childDirectoryPath := parentDirectoryPath.Append(childDirectoryName)
-	if err := createBuildSubdirectory(parentDirectory, childDirectoryName, childDirectoryPath); err != nil {
-		parentDirectory.Close()
-		return nil, nil, err
+	for {
+		err := parentDirectory.Mkdir(childDirectoryName, 0o777)
+		if err == nil {
+			break
+		}
+		if !os.IsExist(err) {
+			parentDirectory.Close()
+			return nil, nil, util.StatusWrapfWithCode(err, codes.Internal, "Failed to create build directory %#v", childDirectoryPath.GetUNIXString())
+		}
+
+		// The directory may have been left behind by an action
+		// whose files could not be removed. It may also still be
+		// in use, as a scheduler that was restarted or lost
+		// contact with the worker can execute the action again.
+		// As these can't be told apart, leave the directory alone
+		// and use another name.
+		childDirectoryName = path.MustNewComponent(strconv.FormatUint(dc.nextParallelActionID.Add(1), 10))
+		newChildDirectoryPath := parentDirectoryPath.Append(childDirectoryName)
+		log.Printf("Build directory %#v already exists, using %#v instead", childDirectoryPath.GetUNIXString(), newChildDirectoryPath.GetUNIXString())
+		childDirectoryPath = newChildDirectoryPath
 	}
 	childDirectory, err := parentDirectory.EnterBuildDirectory(childDirectoryName)
 	if err != nil {
@@ -119,27 +137,4 @@ func (d *sharedBuildDirectory) Close() error {
 		return util.StatusWrapfWithCode(err2, codes.Internal, "Failed to remove build directory %#v", d.childDirectoryPath)
 	}
 	return err3
-}
-
-// createBuildSubdirectory creates a build subdirectory inside the parent
-// build directory. If creation fails because a stale subdirectory was left
-// behind by a previous execution whose Close() failed to remove it, the
-// leftover is removed and creation is retried once. This keeps recovery
-// from a transient removal failure (e.g. EIO or an immutable file left by
-// the action) from depending solely on the build-directory cleaner, which
-// may be starved for as long as a persistent worker session holds the
-// cleaner's IdleInvoker.
-func createBuildSubdirectory(parentDirectory BuildDirectory, name path.Component, directoryPath *path.Trace) error {
-	if err := parentDirectory.Mkdir(name, 0o777); err != nil {
-		if !os.IsExist(err) {
-			return util.StatusWrapfWithCode(err, codes.Internal, "Failed to create build directory %#v", directoryPath.GetUNIXString())
-		}
-		if err := parentDirectory.RemoveAll(name); err != nil {
-			return util.StatusWrapfWithCode(err, codes.Internal, "Failed to remove stale build directory %#v", directoryPath.GetUNIXString())
-		}
-		if err := parentDirectory.Mkdir(name, 0o777); err != nil {
-			return util.StatusWrapfWithCode(err, codes.Internal, "Failed to create build directory %#v", directoryPath.GetUNIXString())
-		}
-	}
-	return nil
 }
