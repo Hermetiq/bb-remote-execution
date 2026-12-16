@@ -1814,7 +1814,7 @@ func TestNFS40ProgramCompound_OP_GETATTR(t *testing.T) {
 									// FATTR4_SUPPORTED_ATTRS.
 									0x00, 0x00, 0x00, 0x02,
 									0x00, 0x18, 0x0f, 0xff,
-									0x00, 0x71, 0x82, 0x3a,
+									0x00, 0x30, 0x82, 0x3a,
 									// FATTR4_TYPE == NF4DIR.
 									0x00, 0x00, 0x00, 0x02,
 									// FATTR4_FH_EXPIRE_TYPE == FH4_PERSISTENT.
@@ -6551,6 +6551,195 @@ func TestNFS40ProgramCompound_OP_SETATTR(t *testing.T) {
 				},
 			},
 			Status: nfsv4_xdr.NFS4ERR_NOFILEHANDLE,
+		}, res)
+	})
+
+	t.Run("TimeAccessSetRejected", func(t *testing.T) {
+		// FATTR4_TIME_ACCESS_SET is no longer advertised or
+		// accepted, as no VirtualSetAttributes implementation
+		// applies access time attributes. SETATTR must reject
+		// the request with NFS4ERR_ATTRNOTSUPP, even when a
+		// valid file handle is present.
+		res, err := program.NfsV4Nfsproc4Compound(ctx, &nfsv4_xdr.Compound4args{
+			Tag: "utimes",
+			Argarray: []nfsv4_xdr.NfsArgop4{
+				&nfsv4_xdr.NfsArgop4_OP_PUTROOTFH{},
+				&nfsv4_xdr.NfsArgop4_OP_SETATTR{
+					Opsetattr: nfsv4_xdr.Setattr4args{
+						ObjAttributes: nfsv4_xdr.Fattr4{
+							Attrmask: nfsv4_xdr.Bitmap4{
+								0,
+								1 << (nfsv4_xdr.FATTR4_TIME_ACCESS_SET - 32),
+							},
+							AttrVals: nfsv4_xdr.Attrlist4{
+								// settime4: setit = TRUE,
+								// nfstime4 = 2000-01-01T00:00:00Z.
+								0x00, 0x00, 0x00, 0x01,
+								0x00, 0x00, 0x00, 0x00, 0x38, 0x6d, 0x43, 0x80,
+								0x00, 0x00, 0x00, 0x00,
+							},
+						},
+					},
+				},
+			},
+		})
+		require.NoError(t, err)
+		require.Equal(t, &nfsv4_xdr.Compound4res{
+			Tag: "utimes",
+			Resarray: []nfsv4_xdr.NfsResop4{
+				&nfsv4_xdr.NfsResop4_OP_PUTROOTFH{
+					Opputrootfh: nfsv4_xdr.Putrootfh4res{
+						Status: nfsv4_xdr.NFS4_OK,
+					},
+				},
+				&nfsv4_xdr.NfsResop4_OP_SETATTR{
+					Opsetattr: nfsv4_xdr.Setattr4res{
+						Status: nfsv4_xdr.NFS4ERR_ATTRNOTSUPP,
+					},
+				},
+			},
+			Status: nfsv4_xdr.NFS4ERR_ATTRNOTSUPP,
+		}, res)
+	})
+
+	t.Run("TimeModifySetRejected", func(t *testing.T) {
+		// Same as TimeAccessSetRejected, but for
+		// FATTR4_TIME_MODIFY_SET.
+		res, err := program.NfsV4Nfsproc4Compound(ctx, &nfsv4_xdr.Compound4args{
+			Tag: "utimes",
+			Argarray: []nfsv4_xdr.NfsArgop4{
+				&nfsv4_xdr.NfsArgop4_OP_PUTROOTFH{},
+				&nfsv4_xdr.NfsArgop4_OP_SETATTR{
+					Opsetattr: nfsv4_xdr.Setattr4args{
+						ObjAttributes: nfsv4_xdr.Fattr4{
+							Attrmask: nfsv4_xdr.Bitmap4{
+								0,
+								1 << (nfsv4_xdr.FATTR4_TIME_MODIFY_SET - 32),
+							},
+							AttrVals: nfsv4_xdr.Attrlist4{
+								// settime4: setit = TRUE,
+								// nfstime4 = 2000-01-01T00:00:00Z.
+								0x00, 0x00, 0x00, 0x01,
+								0x00, 0x00, 0x00, 0x00, 0x38, 0x6d, 0x43, 0x80,
+								0x00, 0x00, 0x00, 0x00,
+							},
+						},
+					},
+				},
+			},
+		})
+		require.NoError(t, err)
+		require.Equal(t, &nfsv4_xdr.Compound4res{
+			Tag: "utimes",
+			Resarray: []nfsv4_xdr.NfsResop4{
+				&nfsv4_xdr.NfsResop4_OP_PUTROOTFH{
+					Opputrootfh: nfsv4_xdr.Putrootfh4res{
+						Status: nfsv4_xdr.NFS4_OK,
+					},
+				},
+				&nfsv4_xdr.NfsResop4_OP_SETATTR{
+					Opsetattr: nfsv4_xdr.Setattr4res{
+						Status: nfsv4_xdr.NFS4ERR_ATTRNOTSUPP,
+					},
+				},
+			},
+			Status: nfsv4_xdr.NFS4ERR_ATTRNOTSUPP,
+		}, res)
+	})
+
+	t.Run("TimeAccessSetServerTimeRejected", func(t *testing.T) {
+		// The SET_TO_SERVER_TIME4 arm (setit = FALSE) must also
+		// be rejected, ensuring the rejection is independent of
+		// the Settime4 discriminant.
+		res, err := program.NfsV4Nfsproc4Compound(ctx, &nfsv4_xdr.Compound4args{
+			Tag: "utimes",
+			Argarray: []nfsv4_xdr.NfsArgop4{
+				&nfsv4_xdr.NfsArgop4_OP_PUTROOTFH{},
+				&nfsv4_xdr.NfsArgop4_OP_SETATTR{
+					Opsetattr: nfsv4_xdr.Setattr4args{
+						ObjAttributes: nfsv4_xdr.Fattr4{
+							Attrmask: nfsv4_xdr.Bitmap4{
+								0,
+								1 << (nfsv4_xdr.FATTR4_TIME_ACCESS_SET - 32),
+							},
+							AttrVals: nfsv4_xdr.Attrlist4{
+								// settime4: setit = FALSE
+								// (SET_TO_SERVER_TIME4). No
+								// nfstime4 follows.
+								0x00, 0x00, 0x00, 0x00,
+							},
+						},
+					},
+				},
+			},
+		})
+		require.NoError(t, err)
+		require.Equal(t, &nfsv4_xdr.Compound4res{
+			Tag: "utimes",
+			Resarray: []nfsv4_xdr.NfsResop4{
+				&nfsv4_xdr.NfsResop4_OP_PUTROOTFH{
+					Opputrootfh: nfsv4_xdr.Putrootfh4res{
+						Status: nfsv4_xdr.NFS4_OK,
+					},
+				},
+				&nfsv4_xdr.NfsResop4_OP_SETATTR{
+					Opsetattr: nfsv4_xdr.Setattr4res{
+						Status: nfsv4_xdr.NFS4ERR_ATTRNOTSUPP,
+					},
+				},
+			},
+			Status: nfsv4_xdr.NFS4ERR_ATTRNOTSUPP,
+		}, res)
+	})
+
+	t.Run("TimeAttributeMixedWithValidAttrRejected", func(t *testing.T) {
+		// A SETATTR that requests both a supported attribute
+		// (FATTR4_MODE) and an unsupported one
+		// (FATTR4_TIME_MODIFY_SET) must be rejected in its
+		// entirety with NFS4ERR_ATTRNOTSUPP, per RFC 7530
+		// §16.32.4.
+		res, err := program.NfsV4Nfsproc4Compound(ctx, &nfsv4_xdr.Compound4args{
+			Tag: "utimes",
+			Argarray: []nfsv4_xdr.NfsArgop4{
+				&nfsv4_xdr.NfsArgop4_OP_PUTROOTFH{},
+				&nfsv4_xdr.NfsArgop4_OP_SETATTR{
+					Opsetattr: nfsv4_xdr.Setattr4args{
+						ObjAttributes: nfsv4_xdr.Fattr4{
+							Attrmask: nfsv4_xdr.Bitmap4{
+								0,
+								(1 << (nfsv4_xdr.FATTR4_MODE - 32)) |
+									(1 << (nfsv4_xdr.FATTR4_TIME_MODIFY_SET - 32)),
+							},
+							AttrVals: nfsv4_xdr.Attrlist4{
+								// FATTR4_MODE == 0o555.
+								0x00, 0x00, 0x01, 0x6d,
+								// settime4: setit = TRUE,
+								// nfstime4 = 2000-01-01T00:00:00Z.
+								0x00, 0x00, 0x00, 0x01,
+								0x00, 0x00, 0x00, 0x00, 0x38, 0x6d, 0x43, 0x80,
+								0x00, 0x00, 0x00, 0x00,
+							},
+						},
+					},
+				},
+			},
+		})
+		require.NoError(t, err)
+		require.Equal(t, &nfsv4_xdr.Compound4res{
+			Tag: "utimes",
+			Resarray: []nfsv4_xdr.NfsResop4{
+				&nfsv4_xdr.NfsResop4_OP_PUTROOTFH{
+					Opputrootfh: nfsv4_xdr.Putrootfh4res{
+						Status: nfsv4_xdr.NFS4_OK,
+					},
+				},
+				&nfsv4_xdr.NfsResop4_OP_SETATTR{
+					Opsetattr: nfsv4_xdr.Setattr4res{
+						Status: nfsv4_xdr.NFS4ERR_ATTRNOTSUPP,
+					},
+				},
+			},
+			Status: nfsv4_xdr.NFS4ERR_ATTRNOTSUPP,
 		}, res)
 	})
 
