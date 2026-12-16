@@ -5028,3 +5028,418 @@ func TestNFS41ProgramCompound_OP_TEST_STATEID(t *testing.T) {
 		Status: nfsv4_xdr.NFS4ERR_BADSESSION,
 	}, res)
 }
+
+func TestNFS41ProgramCompound_OP_SETATTR(t *testing.T) {
+	ctrl, ctx := gomock.WithContext(context.Background(), t)
+
+	rootDirectory := mock.NewMockVirtualDirectory(ctrl)
+	rootDirectory.EXPECT().VirtualGetAttributes(gomock.Any(), virtual.AttributesMaskFileHandle, gomock.Any()).
+		Do(func(ctx context.Context, requested virtual.AttributesMask, attributes *virtual.Attributes) {
+			attributes.SetFileHandle([]byte{0xce, 0xb3, 0xe0, 0x45, 0xd1, 0xf4, 0x9d, 0x58})
+		})
+	handleResolver := mock.NewMockHandleResolver(ctrl)
+	serverOwner := nfsv4_xdr.ServerOwner4{
+		SoMinorId: 0x7ce2ca8e8dba70ef,
+		SoMajorId: []byte{0xb8, 0x6d, 0x25, 0x82, 0xb1, 0x77, 0xe1, 0xf0},
+	}
+	serverScope := []byte{0x4a, 0x92, 0xbc, 0x46, 0xf9, 0xde, 0x21, 0xc1}
+	randomNumberGenerator := mock.NewMockSingleThreadedGenerator(ctrl)
+	rebootVerifier := nfsv4_xdr.Verifier4{0xe7, 0x04, 0x52, 0x70, 0xc4, 0x8a, 0x5b, 0xc3}
+	clock := mock.NewMockClock(ctrl)
+	program := nfsv4.NewNFS41Program(
+		rootDirectory,
+		nfsv4.NewOpenedFilesPool(handleResolver.Call),
+		serverOwner,
+		serverScope,
+		&nfsv4_xdr.ChannelAttrs4{
+			CaHeaderpadsize:         0,
+			CaMaxrequestsize:        1 * 1024 * 1024,
+			CaMaxresponsesize:       2 * 1024 * 1024,
+			CaMaxresponsesizeCached: 64 * 1024,
+			CaMaxoperations:         100,
+			CaMaxrequests:           100,
+		},
+		randomNumberGenerator,
+		rebootVerifier,
+		clock,
+		/* enforcedLeaseTime = */ 2*time.Minute,
+		/* announcedLeaseTime = */ time.Minute,
+		path.UNIXFormat,
+		[]nfsv4_xdr.Secinfo4{&nfsv4_xdr.Secinfo4_default{Flavor: rpcv2.AUTH_NONE}},
+	)
+
+	clock.EXPECT().Now().Return(time.Unix(1000, 0)).Times(2)
+	exchangeIDAndCreateSessionForTesting(
+		ctx,
+		t,
+		serverOwner,
+		serverScope,
+		randomNumberGenerator,
+		program,
+		/* sessionID = */ [...]byte{
+			0x32, 0xfe, 0xf3, 0x62, 0xa8, 0x17, 0x31, 0xdd,
+			0xe0, 0xd7, 0x10, 0x1e, 0xb2, 0x69, 0x1f, 0x8e,
+		},
+	)
+
+	sessionID := [...]byte{
+		0x32, 0xfe, 0xf3, 0x62, 0xa8, 0x17, 0x31, 0xdd,
+		0xe0, 0xd7, 0x10, 0x1e, 0xb2, 0x69, 0x1f, 0x8e,
+	}
+
+	t.Run("Mode", func(t *testing.T) {
+		// Happy path: SETATTR with FATTR4_MODE against the root
+		// directory using an anonymous state ID. Validates that
+		// the rejection in fattr4ToAttributes does not affect
+		// accepted writable attributes.
+		rootDirectory.EXPECT().VirtualSetAttributes(
+			ctx,
+			(&virtual.Attributes{}).SetPermissions(virtual.PermissionsExecute|virtual.PermissionsRead),
+			virtual.AttributesMask(0),
+			gomock.Any(),
+		)
+		clock.EXPECT().Now().Return(time.Unix(1003, 0)).Times(2)
+
+		res, err := program.NfsV4Nfsproc4Compound(ctx, &nfsv4_xdr.Compound4args{
+			Tag:          "chmod",
+			Minorversion: 1,
+			Argarray: []nfsv4_xdr.NfsArgop4{
+				&nfsv4_xdr.NfsArgop4_OP_SEQUENCE{
+					Opsequence: nfsv4_xdr.Sequence4args{
+						SaSessionid:     sessionID,
+						SaSequenceid:    1,
+						SaSlotid:        0,
+						SaHighestSlotid: 0,
+					},
+				},
+				&nfsv4_xdr.NfsArgop4_OP_PUTROOTFH{},
+				&nfsv4_xdr.NfsArgop4_OP_SETATTR{
+					Opsetattr: nfsv4_xdr.Setattr4args{
+						ObjAttributes: nfsv4_xdr.Fattr4{
+							Attrmask: nfsv4_xdr.Bitmap4{
+								0,
+								1 << (nfsv4_xdr.FATTR4_MODE - 32),
+							},
+							AttrVals: nfsv4_xdr.Attrlist4{
+								// FATTR4_MODE == 0o555.
+								0x00, 0x00, 0x01, 0x6d,
+							},
+						},
+					},
+				},
+			},
+		})
+		require.NoError(t, err)
+		require.Equal(t, &nfsv4_xdr.Compound4res{
+			Tag: "chmod",
+			Resarray: []nfsv4_xdr.NfsResop4{
+				&nfsv4_xdr.NfsResop4_OP_SEQUENCE{
+					Opsequence: &nfsv4_xdr.Sequence4res_NFS4_OK{
+						SrResok4: nfsv4_xdr.Sequence4resok{
+							SrSessionid:           sessionID,
+							SrSequenceid:          1,
+							SrSlotid:              0,
+							SrHighestSlotid:       99,
+							SrTargetHighestSlotid: 99,
+							SrStatusFlags:         0,
+						},
+					},
+				},
+				&nfsv4_xdr.NfsResop4_OP_PUTROOTFH{
+					Opputrootfh: nfsv4_xdr.Putrootfh4res{
+						Status: nfsv4_xdr.NFS4_OK,
+					},
+				},
+				&nfsv4_xdr.NfsResop4_OP_SETATTR{
+					Opsetattr: nfsv4_xdr.Setattr4res{
+						Status: nfsv4_xdr.NFS4_OK,
+						Attrsset: nfsv4_xdr.Bitmap4{
+							0,
+							1 << (nfsv4_xdr.FATTR4_MODE - 32),
+						},
+					},
+				},
+			},
+			Status: nfsv4_xdr.NFS4_OK,
+		}, res)
+	})
+
+	t.Run("TimeAccessSetRejected", func(t *testing.T) {
+		// FATTR4_TIME_ACCESS_SET is no longer advertised or
+		// accepted, as no VirtualSetAttributes implementation
+		// applies access time attributes. SETATTR must reject
+		// the request with NFS4ERR_ATTRNOTSUPP.
+		clock.EXPECT().Now().Return(time.Unix(1004, 0)).Times(2)
+
+		res, err := program.NfsV4Nfsproc4Compound(ctx, &nfsv4_xdr.Compound4args{
+			Tag:          "utimes",
+			Minorversion: 1,
+			Argarray: []nfsv4_xdr.NfsArgop4{
+				&nfsv4_xdr.NfsArgop4_OP_SEQUENCE{
+					Opsequence: nfsv4_xdr.Sequence4args{
+						SaSessionid:     sessionID,
+						SaSequenceid:    2,
+						SaSlotid:        0,
+						SaHighestSlotid: 0,
+					},
+				},
+				&nfsv4_xdr.NfsArgop4_OP_PUTROOTFH{},
+				&nfsv4_xdr.NfsArgop4_OP_SETATTR{
+					Opsetattr: nfsv4_xdr.Setattr4args{
+						ObjAttributes: nfsv4_xdr.Fattr4{
+							Attrmask: nfsv4_xdr.Bitmap4{
+								0,
+								1 << (nfsv4_xdr.FATTR4_TIME_ACCESS_SET - 32),
+							},
+							AttrVals: nfsv4_xdr.Attrlist4{
+								// settime4: setit = TRUE,
+								// nfstime4 = 2000-01-01T00:00:00Z.
+								0x00, 0x00, 0x00, 0x01,
+								0x00, 0x00, 0x00, 0x00, 0x38, 0x6d, 0x43, 0x80,
+								0x00, 0x00, 0x00, 0x00,
+							},
+						},
+					},
+				},
+			},
+		})
+		require.NoError(t, err)
+		require.Equal(t, &nfsv4_xdr.Compound4res{
+			Tag: "utimes",
+			Resarray: []nfsv4_xdr.NfsResop4{
+				&nfsv4_xdr.NfsResop4_OP_SEQUENCE{
+					Opsequence: &nfsv4_xdr.Sequence4res_NFS4_OK{
+						SrResok4: nfsv4_xdr.Sequence4resok{
+							SrSessionid:           sessionID,
+							SrSequenceid:          2,
+							SrSlotid:              0,
+							SrHighestSlotid:       99,
+							SrTargetHighestSlotid: 99,
+							SrStatusFlags:         0,
+						},
+					},
+				},
+				&nfsv4_xdr.NfsResop4_OP_PUTROOTFH{
+					Opputrootfh: nfsv4_xdr.Putrootfh4res{
+						Status: nfsv4_xdr.NFS4_OK,
+					},
+				},
+				&nfsv4_xdr.NfsResop4_OP_SETATTR{
+					Opsetattr: nfsv4_xdr.Setattr4res{
+						Status: nfsv4_xdr.NFS4ERR_ATTRNOTSUPP,
+					},
+				},
+			},
+			Status: nfsv4_xdr.NFS4ERR_ATTRNOTSUPP,
+		}, res)
+	})
+
+	t.Run("TimeModifySetRejected", func(t *testing.T) {
+		// Same as TimeAccessSetRejected, but for
+		// FATTR4_TIME_MODIFY_SET.
+		clock.EXPECT().Now().Return(time.Unix(1005, 0)).Times(2)
+
+		res, err := program.NfsV4Nfsproc4Compound(ctx, &nfsv4_xdr.Compound4args{
+			Tag:          "utimes",
+			Minorversion: 1,
+			Argarray: []nfsv4_xdr.NfsArgop4{
+				&nfsv4_xdr.NfsArgop4_OP_SEQUENCE{
+					Opsequence: nfsv4_xdr.Sequence4args{
+						SaSessionid:     sessionID,
+						SaSequenceid:    3,
+						SaSlotid:        0,
+						SaHighestSlotid: 0,
+					},
+				},
+				&nfsv4_xdr.NfsArgop4_OP_PUTROOTFH{},
+				&nfsv4_xdr.NfsArgop4_OP_SETATTR{
+					Opsetattr: nfsv4_xdr.Setattr4args{
+						ObjAttributes: nfsv4_xdr.Fattr4{
+							Attrmask: nfsv4_xdr.Bitmap4{
+								0,
+								1 << (nfsv4_xdr.FATTR4_TIME_MODIFY_SET - 32),
+							},
+							AttrVals: nfsv4_xdr.Attrlist4{
+								// settime4: setit = TRUE,
+								// nfstime4 = 2000-01-01T00:00:00Z.
+								0x00, 0x00, 0x00, 0x01,
+								0x00, 0x00, 0x00, 0x00, 0x38, 0x6d, 0x43, 0x80,
+								0x00, 0x00, 0x00, 0x00,
+							},
+						},
+					},
+				},
+			},
+		})
+		require.NoError(t, err)
+		require.Equal(t, &nfsv4_xdr.Compound4res{
+			Tag: "utimes",
+			Resarray: []nfsv4_xdr.NfsResop4{
+				&nfsv4_xdr.NfsResop4_OP_SEQUENCE{
+					Opsequence: &nfsv4_xdr.Sequence4res_NFS4_OK{
+						SrResok4: nfsv4_xdr.Sequence4resok{
+							SrSessionid:           sessionID,
+							SrSequenceid:          3,
+							SrSlotid:              0,
+							SrHighestSlotid:       99,
+							SrTargetHighestSlotid: 99,
+							SrStatusFlags:         0,
+						},
+					},
+				},
+				&nfsv4_xdr.NfsResop4_OP_PUTROOTFH{
+					Opputrootfh: nfsv4_xdr.Putrootfh4res{
+						Status: nfsv4_xdr.NFS4_OK,
+					},
+				},
+				&nfsv4_xdr.NfsResop4_OP_SETATTR{
+					Opsetattr: nfsv4_xdr.Setattr4res{
+						Status: nfsv4_xdr.NFS4ERR_ATTRNOTSUPP,
+					},
+				},
+			},
+			Status: nfsv4_xdr.NFS4ERR_ATTRNOTSUPP,
+		}, res)
+	})
+
+	t.Run("TimeAccessSetServerTimeRejected", func(t *testing.T) {
+		// The SET_TO_SERVER_TIME4 arm (setit = FALSE) must also
+		// be rejected, ensuring the rejection is independent of
+		// the Settime4 discriminant.
+		clock.EXPECT().Now().Return(time.Unix(1006, 0)).Times(2)
+
+		res, err := program.NfsV4Nfsproc4Compound(ctx, &nfsv4_xdr.Compound4args{
+			Tag:          "utimes",
+			Minorversion: 1,
+			Argarray: []nfsv4_xdr.NfsArgop4{
+				&nfsv4_xdr.NfsArgop4_OP_SEQUENCE{
+					Opsequence: nfsv4_xdr.Sequence4args{
+						SaSessionid:     sessionID,
+						SaSequenceid:    4,
+						SaSlotid:        0,
+						SaHighestSlotid: 0,
+					},
+				},
+				&nfsv4_xdr.NfsArgop4_OP_PUTROOTFH{},
+				&nfsv4_xdr.NfsArgop4_OP_SETATTR{
+					Opsetattr: nfsv4_xdr.Setattr4args{
+						ObjAttributes: nfsv4_xdr.Fattr4{
+							Attrmask: nfsv4_xdr.Bitmap4{
+								0,
+								1 << (nfsv4_xdr.FATTR4_TIME_ACCESS_SET - 32),
+							},
+							AttrVals: nfsv4_xdr.Attrlist4{
+								// settime4: setit = FALSE
+								// (SET_TO_SERVER_TIME4). No
+								// nfstime4 follows.
+								0x00, 0x00, 0x00, 0x00,
+							},
+						},
+					},
+				},
+			},
+		})
+		require.NoError(t, err)
+		require.Equal(t, &nfsv4_xdr.Compound4res{
+			Tag: "utimes",
+			Resarray: []nfsv4_xdr.NfsResop4{
+				&nfsv4_xdr.NfsResop4_OP_SEQUENCE{
+					Opsequence: &nfsv4_xdr.Sequence4res_NFS4_OK{
+						SrResok4: nfsv4_xdr.Sequence4resok{
+							SrSessionid:           sessionID,
+							SrSequenceid:          4,
+							SrSlotid:              0,
+							SrHighestSlotid:       99,
+							SrTargetHighestSlotid: 99,
+							SrStatusFlags:         0,
+						},
+					},
+				},
+				&nfsv4_xdr.NfsResop4_OP_PUTROOTFH{
+					Opputrootfh: nfsv4_xdr.Putrootfh4res{
+						Status: nfsv4_xdr.NFS4_OK,
+					},
+				},
+				&nfsv4_xdr.NfsResop4_OP_SETATTR{
+					Opsetattr: nfsv4_xdr.Setattr4res{
+						Status: nfsv4_xdr.NFS4ERR_ATTRNOTSUPP,
+					},
+				},
+			},
+			Status: nfsv4_xdr.NFS4ERR_ATTRNOTSUPP,
+		}, res)
+	})
+
+	t.Run("TimeAttributeMixedWithValidAttrRejected", func(t *testing.T) {
+		// A SETATTR that requests both a supported attribute
+		// (FATTR4_MODE) and an unsupported one
+		// (FATTR4_TIME_MODIFY_SET) must be rejected in its
+		// entirety with NFS4ERR_ATTRNOTSUPP.
+		clock.EXPECT().Now().Return(time.Unix(1007, 0)).Times(2)
+
+		res, err := program.NfsV4Nfsproc4Compound(ctx, &nfsv4_xdr.Compound4args{
+			Tag:          "utimes",
+			Minorversion: 1,
+			Argarray: []nfsv4_xdr.NfsArgop4{
+				&nfsv4_xdr.NfsArgop4_OP_SEQUENCE{
+					Opsequence: nfsv4_xdr.Sequence4args{
+						SaSessionid:     sessionID,
+						SaSequenceid:    5,
+						SaSlotid:        0,
+						SaHighestSlotid: 0,
+					},
+				},
+				&nfsv4_xdr.NfsArgop4_OP_PUTROOTFH{},
+				&nfsv4_xdr.NfsArgop4_OP_SETATTR{
+					Opsetattr: nfsv4_xdr.Setattr4args{
+						ObjAttributes: nfsv4_xdr.Fattr4{
+							Attrmask: nfsv4_xdr.Bitmap4{
+								0,
+								(1 << (nfsv4_xdr.FATTR4_MODE - 32)) |
+									(1 << (nfsv4_xdr.FATTR4_TIME_MODIFY_SET - 32)),
+							},
+							AttrVals: nfsv4_xdr.Attrlist4{
+								// FATTR4_MODE == 0o555.
+								0x00, 0x00, 0x01, 0x6d,
+								// settime4: setit = TRUE,
+								// nfstime4 = 2000-01-01T00:00:00Z.
+								0x00, 0x00, 0x00, 0x01,
+								0x00, 0x00, 0x00, 0x00, 0x38, 0x6d, 0x43, 0x80,
+								0x00, 0x00, 0x00, 0x00,
+							},
+						},
+					},
+				},
+			},
+		})
+		require.NoError(t, err)
+		require.Equal(t, &nfsv4_xdr.Compound4res{
+			Tag: "utimes",
+			Resarray: []nfsv4_xdr.NfsResop4{
+				&nfsv4_xdr.NfsResop4_OP_SEQUENCE{
+					Opsequence: &nfsv4_xdr.Sequence4res_NFS4_OK{
+						SrResok4: nfsv4_xdr.Sequence4resok{
+							SrSessionid:           sessionID,
+							SrSequenceid:          5,
+							SrSlotid:              0,
+							SrHighestSlotid:       99,
+							SrTargetHighestSlotid: 99,
+							SrStatusFlags:         0,
+						},
+					},
+				},
+				&nfsv4_xdr.NfsResop4_OP_PUTROOTFH{
+					Opputrootfh: nfsv4_xdr.Putrootfh4res{
+						Status: nfsv4_xdr.NFS4_OK,
+					},
+				},
+				&nfsv4_xdr.NfsResop4_OP_SETATTR{
+					Opsetattr: nfsv4_xdr.Setattr4res{
+						Status: nfsv4_xdr.NFS4ERR_ATTRNOTSUPP,
+					},
+				},
+			},
+			Status: nfsv4_xdr.NFS4ERR_ATTRNOTSUPP,
+		}, res)
+	})
+}
