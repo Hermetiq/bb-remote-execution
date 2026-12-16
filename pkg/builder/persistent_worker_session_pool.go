@@ -49,11 +49,12 @@ type persistentWorkerSession struct {
 	pool *PersistentWorkerSessionPool
 
 	// If nil, no process is running.
-	workspace                *PersistentWorkerWorkspace
-	compatibilityKey         [sha256.Size]byte
-	sessionID                string
-	sessionCreationUncertain bool
-	retiring                 bool
+	workspace        *PersistentWorkerWorkspace
+	compatibilityKey [sha256.Size]byte
+	// Set before asking the runner to start a process. If it's unknown
+	// whether that succeeded, this can be used to stop it.
+	sessionID string
+	retiring  bool
 }
 
 type persistentWorkerSessionLease struct {
@@ -332,16 +333,13 @@ func (session *persistentWorkerSession) isUnusable() bool {
 }
 
 // forgetProcess is called when the runner reported that the session's
-// process no longer exists. This permits a new one to be created.
+// process does not exist. This permits a new one to be created.
 func (session *persistentWorkerSession) forgetProcess() {
 	session.pool.removeLease(session.sessionID)
 	session.sessionID = ""
 }
 
 func (session *persistentWorkerSession) stopProcess(ctx context.Context) error {
-	if session.sessionCreationUncertain {
-		return status.Error(codes.FailedPrecondition, "Cannot retire a session whose creation outcome is unknown")
-	}
 	if session.sessionID != "" {
 		if _, err := session.pool.runner.CloseSession(ctx, &runner_pb.SessionRequest{SessionId: session.sessionID}); err != nil {
 			return util.StatusWrap(err, "Failed to stop persistent worker session")
