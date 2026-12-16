@@ -258,6 +258,21 @@ message NativeBuildDirectoryConfiguration {
   // LEAST_RECENTLY_USED can, assuming the cache size is sufficient.
   buildbarn.configuration.eviction.CacheReplacementPolicy
       cache_replacement_policy = 5;
+
+  // Maximum amount of time the execution timeout of build actions may be
+  // extended by suspending the clock that enforces it. Suspension is
+  // driven by http_execution_timeout_compensators, which can be used to
+  // compensate for delays that are outside of the action's control (e.g.,
+  // stalls on network file systems).
+  //
+  // A value of zero (or leaving this unset) causes all suspension of the
+  // execution timeout to be inert. Setting it to a positive value is
+  // therefore required when http_execution_timeout_compensators is
+  // configured for a worker that uses native build directories; bb_worker
+  // refuses to start otherwise.
+  //
+  // Recommended value: 3600s
+  google.protobuf.Duration maximum_execution_timeout_compensation = 6;
 }
 
 message VirtualBuildDirectoryConfiguration {
