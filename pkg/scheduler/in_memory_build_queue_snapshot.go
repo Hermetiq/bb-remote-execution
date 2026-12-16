@@ -190,7 +190,7 @@ func lowestOperationName(t *task) string {
 // rejected cleanly without panicking or leaving partial state behind.
 func (bq *InMemoryBuildQueue) validateSnapshotForRestore(snap *schedulerstate.Snapshot) error {
 	seenOpNames := map[string]struct{}{}
-	seenInFlightDigests := map[digest.Digest]struct{}{}
+	seenInFlightDigests := map[inFlightDeduplicationKey]struct{}{}
 	seenExecutingWorkers := map[workerRegistrationKey]struct{}{}
 
 	for _, snapPQ := range snap.PlatformQueues {
@@ -263,10 +263,11 @@ func (bq *InMemoryBuildQueue) validateSnapshotForRestore(snap *schedulerstate.Sn
 						return status.Errorf(codes.InvalidArgument, "Task snapshot in stage %s must include DesiredState.Action", snapTask.Stage)
 					}
 					if !snapTask.DesiredState.Action.GetDoNotCache() {
-						if _, dup := seenInFlightDigests[actionDigest]; dup {
+						key := inFlightDeduplicationKey{actionDigest: actionDigest, platform: platformKey.GetPlatformString()}
+						if _, dup := seenInFlightDigests[key]; dup {
 							return status.Errorf(codes.FailedPrecondition, "Snapshot contains duplicate in-flight cacheable action %s", actionDigest)
 						}
-						seenInFlightDigests[actionDigest] = struct{}{}
+						seenInFlightDigests[key] = struct{}{}
 					}
 					if snapTask.Stage == remoteexecution.ExecutionStage_EXECUTING {
 						wKey := newWorkerKey(snapTask.ExecutingWorkerId)
