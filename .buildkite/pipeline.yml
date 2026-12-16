@@ -17,7 +17,8 @@
 # copies that commit's images to the PUBLIC registry as
 #   us-docker.pkg.dev/hermetiq-cloud/hermetiq-public/<image>:vX.Y.Z
 # and signs them. Public tags can't be moved, so every release needs a new
-# version.
+# version. Use vX.Y.Z-NNN, such as v1.2.0-001, for test images that are
+# published before version X.Y.Z is final.
 #
 # The pipeline slug MUST be `bb-remote-execution`, and the signing step's key
 # `sign-release-images`: the WIF provider only lets main-branch builds of that

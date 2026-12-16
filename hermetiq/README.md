@@ -48,7 +48,8 @@ us-docker.pkg.dev/hermetiq-cloud/hermetiq-public/bb-runner-installer:vX.Y.Z
 
 The build's annotation has the values to use in the buildbarn chart. Public tags
 can't be moved or reused: a failed step can be retried, but a different commit
-needs a new version.
+needs a new version. Use `vX.Y.Z-NNN`, such as `v1.2.0-001`, for test images that
+are published before version `X.Y.Z` is final. They are public and signed as well.
 
 Upstream's GitHub Actions workflows in `.github/` publish to
 `ghcr.io/buildbarn` and tag releases. They can't publish from this fork, so
