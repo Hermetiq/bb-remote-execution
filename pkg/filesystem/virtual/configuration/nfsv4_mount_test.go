@@ -59,14 +59,23 @@ func TestNFSv4MountExpose_LeaseTimeValidation(t *testing.T) {
 			enforced:    durationpb.New(120 * time.Second),
 			announced:   durationpb.New(0),
 			wantCode:    codes.InvalidArgument,
-			wantMessage: "Announced lease time must be greater than zero",
+			wantMessage: "Announced lease time must be at least one second",
+		},
+		{
+			// Lease times are announced in whole seconds,
+			// meaning that this would be announced as zero.
+			description: "subsecond announced lease time",
+			enforced:    durationpb.New(120 * time.Second),
+			announced:   durationpb.New(999 * time.Millisecond),
+			wantCode:    codes.InvalidArgument,
+			wantMessage: "Announced lease time must be at least one second",
 		},
 		{
 			description: "negative announced lease time",
 			enforced:    durationpb.New(120 * time.Second),
 			announced:   durationpb.New(-1 * time.Second),
 			wantCode:    codes.InvalidArgument,
-			wantMessage: "Announced lease time must be greater than zero",
+			wantMessage: "Announced lease time must be at least one second",
 		},
 		{
 			// Regression: an unset (nil) enforced lease time
