@@ -3,6 +3,7 @@ package builder_test
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 
@@ -296,4 +297,64 @@ func TestSharedBuildDirectoryCreatorLeftoverDirectoryForceUnstable(t *testing.T)
 	baseParent2.EXPECT().EnterBuildDirectory(path.MustNewComponent("2")).Return(subDirectory2, nil)
 	_, _, err = buildDirectoryCreator.GetBuildDirectory(ctx, &actionDigest)
 	require.NoError(t, err)
+}
+
+func TestSharedBuildDirectoryCreatorLeftoverDirectory(t *testing.T) {
+	ctrl, ctx := gomock.WithContext(context.Background(), t)
+
+	// If subdirectories that could not be removed are still present,
+	// the next number that is free should be used.
+	baseBuildDirectoryCreator := mock.NewMockBuildDirectoryCreator(ctrl)
+	baseBuildDirectory := mock.NewMockBuildDirectory(ctrl)
+	baseBuildDirectoryPath := (*path.Trace)(nil).Append(path.MustNewComponent("base-directory"))
+	actionDigest := digest.MustNewDigest("debian8", remoteexecution.DigestFunction_SHA256, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", 0)
+	baseBuildDirectoryCreator.EXPECT().GetBuildDirectory(ctx, &actionDigest).
+		Return(baseBuildDirectory, baseBuildDirectoryPath, nil)
+	gomock.InOrder(
+		baseBuildDirectory.EXPECT().Mkdir(path.MustNewComponent("e3b0c44298fc1c14"), os.FileMode(0o777)).Return(os.ErrExist),
+		baseBuildDirectory.EXPECT().Mkdir(path.MustNewComponent("1"), os.FileMode(0o777)).Return(os.ErrExist),
+		baseBuildDirectory.EXPECT().Mkdir(path.MustNewComponent("2"), os.FileMode(0o777)),
+	)
+	subDirectory := mock.NewMockBuildDirectory(ctrl)
+	baseBuildDirectory.EXPECT().EnterBuildDirectory(path.MustNewComponent("2")).Return(subDirectory, nil)
+
+	var nextParallelActionID atomic.Uint64
+	buildDirectoryCreator := builder.NewSharedBuildDirectoryCreator(baseBuildDirectoryCreator, &nextParallelActionID, false)
+	buildDirectory, buildDirectoryPath, err := buildDirectoryCreator.GetBuildDirectory(ctx, &actionDigest)
+	require.NoError(t, err)
+	require.Equal(t, baseBuildDirectoryPath.Append(path.MustNewComponent("2")), buildDirectoryPath)
+
+	subDirectory.EXPECT().Close()
+	baseBuildDirectory.EXPECT().RemoveAll(path.MustNewComponent("2"))
+	baseBuildDirectory.EXPECT().Close()
+	require.NoError(t, buildDirectory.Close())
+}
+
+func TestSharedBuildDirectoryCreatorDirectoryInUse(t *testing.T) {
+	// Actions may be executed multiple times in parallel, even if the
+	// scheduler is permitted to deduplicate them. For example, the
+	// scheduler may have been restarted, or have concluded that a worker
+	// disappeared. The second execution must not affect the first.
+	storage := newPersistentWorkspaceTestStorage(t)
+	rootDirectory, nativePath := storage.newNativeRoot()
+	var nextParallelActionID atomic.Uint64
+	creator := builder.NewSharedBuildDirectoryCreator(builder.NewRootBuildDirectoryCreator(rootDirectory), &nextParallelActionID, false)
+	actionDigest := digest.MustNewDigest("debian8", remoteexecution.DigestFunction_SHA256, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", 0)
+
+	first, firstPath, err := creator.GetBuildDirectory(context.Background(), &actionDigest)
+	require.NoError(t, err)
+	require.Equal(t, "e3b0c44298fc1c14", firstPath.GetUNIXString())
+	require.NoError(t, first.Mkdir(path.MustNewComponent("input"), 0o777))
+
+	second, secondPath, err := creator.GetBuildDirectory(context.Background(), &actionDigest)
+	require.NoError(t, err)
+	require.NoError(t, second.Mkdir(path.MustNewComponent("output"), 0o777))
+	require.DirExists(t, filepath.Join(nativePath, firstPath.GetUNIXString(), "input"))
+
+	require.NoError(t, first.Close())
+	require.DirExists(t, filepath.Join(nativePath, secondPath.GetUNIXString(), "output"))
+	require.NoError(t, second.Close())
+	children, err := os.ReadDir(nativePath)
+	require.NoError(t, err)
+	require.Empty(t, children)
 }

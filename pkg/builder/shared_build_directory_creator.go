@@ -3,6 +3,7 @@ package builder
 import (
 	"context"
 	"log"
+	"os"
 	"strconv"
 	"sync/atomic"
 
@@ -25,7 +26,8 @@ type sharedBuildDirectoryCreator struct {
 // build directory itself. The subdirectory is either named after the
 // action digest of the build action or uses an incrementing number,
 // based on whether collisions may occur. If forceUnstableNames is
-// set, the subdirectory always uses an incrementing number.
+// set, the subdirectory always uses an incrementing number. This is also
+// done if a subdirectory for the same action already exists.
 //
 // This adapter can be used to add concurrency to a single worker. When
 // executing build actions in parallel, every build action needs its own
@@ -60,7 +62,7 @@ func (dc *sharedBuildDirectoryCreator) GetBuildDirectory(ctx context.Context, ac
 		// same worker.
 		name = strconv.FormatUint(dc.nextParallelActionID.Add(1), 10)
 	} else {
-		// This action is guaranteed not to run in parallel, due
+		// This action is not expected to run in parallel, due
 		// to the scheduler being permitted to deduplicate
 		// execution requests. Use a directory name based on the
 		// action digest. This ensures that the working
@@ -79,9 +81,26 @@ func (dc *sharedBuildDirectoryCreator) GetBuildDirectory(ctx context.Context, ac
 	// Create the subdirectory.
 	childDirectoryName := path.MustNewComponent(name)
 	childDirectoryPath := parentDirectoryPath.Append(childDirectoryName)
-	if err := parentDirectory.Mkdir(childDirectoryName, 0o777); err != nil {
-		parentDirectory.Close()
-		return nil, nil, util.StatusWrapfWithCode(err, codes.Internal, "Failed to create build directory %#v", childDirectoryPath.GetUNIXString())
+	for {
+		err := parentDirectory.Mkdir(childDirectoryName, 0o777)
+		if err == nil {
+			break
+		}
+		if !os.IsExist(err) {
+			parentDirectory.Close()
+			return nil, nil, util.StatusWrapfWithCode(err, codes.Internal, "Failed to create build directory %#v", childDirectoryPath.GetUNIXString())
+		}
+
+		// The directory may have been left behind by an action
+		// whose files could not be removed. It may also still be
+		// in use, as a scheduler that was restarted or lost
+		// contact with the worker can execute the action again.
+		// As these can't be told apart, leave the directory alone
+		// and use another name.
+		childDirectoryName = path.MustNewComponent(strconv.FormatUint(dc.nextParallelActionID.Add(1), 10))
+		newChildDirectoryPath := parentDirectoryPath.Append(childDirectoryName)
+		log.Printf("Build directory %#v already exists, using %#v instead", childDirectoryPath.GetUNIXString(), newChildDirectoryPath.GetUNIXString())
+		childDirectoryPath = newChildDirectoryPath
 	}
 	childDirectory, err := parentDirectory.EnterBuildDirectory(childDirectoryName)
 	if err != nil {
