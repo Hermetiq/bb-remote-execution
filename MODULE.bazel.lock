@@ -607,7 +607,7 @@
     },
     "@@rules_antlr+//antlr:extensions.bzl%antlr": {
       "general": {
-        "bzlTransitiveDigest": "7E0CEfIt/dEs+1zrqapjzINDRldoa8oaR83e+ShD/co=",
+        "bzlTransitiveDigest": "co/l/ABnnIVQnjhYSHJJbc9ne1FI5YhMQPbFTM5LoxA=",
         "usagesDigest": "MGvGchchFd8DtOSHYKG0FWuHnn+Wwi40zJjMAlUi8G4=",
         "recordedInputs": [
           "REPO_MAPPING:rules_antlr+,bazel_tools bazel_tools"
@@ -617,7 +617,7 @@
             "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_jar",
             "attributes": {
               "urls": [
-                "https://jcenter.bintray.com/org/antlr/antlr4-runtime/4.10/antlr4-runtime-4.10.jar",
+                "https://maven-central.storage-download.googleapis.com/maven2/org/antlr/antlr4-runtime/4.10/antlr4-runtime-4.10.jar",
                 "https://repo1.maven.org/maven2/org/antlr/antlr4-runtime/4.10/antlr4-runtime-4.10.jar"
               ],
               "sha256": "4663a38f88e1935ea612336cbf34f702f10bd0af8e62715a9e959629f141654e"
@@ -627,7 +627,7 @@
             "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_jar",
             "attributes": {
               "urls": [
-                "https://jcenter.bintray.com/org/antlr/antlr4/4.10/antlr4-4.10.jar",
+                "https://maven-central.storage-download.googleapis.com/maven2/org/antlr/antlr4/4.10/antlr4-4.10.jar",
                 "https://repo1.maven.org/maven2/org/antlr/antlr4/4.10/antlr4-4.10.jar"
               ],
               "sha256": "f32485cfdf114295a58cd2005af9463706c5fd43d900118126eb3a9ac36bfec3"
@@ -637,7 +637,7 @@
             "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_jar",
             "attributes": {
               "urls": [
-                "https://jcenter.bintray.com/org/antlr/antlr-runtime/3.5.2/antlr-runtime-3.5.2.jar",
+                "https://maven-central.storage-download.googleapis.com/maven2/org/antlr/antlr-runtime/3.5.2/antlr-runtime-3.5.2.jar",
                 "https://repo1.maven.org/maven2/org/antlr/antlr-runtime/3.5.2/antlr-runtime-3.5.2.jar"
               ],
               "sha256": "ce3fc8ecb10f39e9a3cddcbb2ce350d272d9cd3d0b1e18e6fe73c3b9389c8734"
@@ -647,7 +647,7 @@
             "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_jar",
             "attributes": {
               "urls": [
-                "https://jcenter.bintray.com/org/antlr/ST4/4.3/ST4-4.3.jar",
+                "https://maven-central.storage-download.googleapis.com/maven2/org/antlr/ST4/4.3/ST4-4.3.jar",
                 "https://repo1.maven.org/maven2/org/antlr/ST4/4.3/ST4-4.3.jar"
               ],
               "sha256": "28547dba48cfceb77b6efbfe069aebe9ed3324ae60dbd52093d13a1d636ed069"
@@ -657,7 +657,7 @@
             "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_jar",
             "attributes": {
               "urls": [
-                "https://jcenter.bintray.com/org/glassfish/javax.json/1.0.4/javax.json-1.0.4.jar",
+                "https://maven-central.storage-download.googleapis.com/maven2/org/glassfish/javax.json/1.0.4/javax.json-1.0.4.jar",
                 "https://repo1.maven.org/maven2/org/glassfish/javax.json/1.0.4/javax.json-1.0.4.jar"
               ],
               "sha256": "0e1dec40a1ede965941251eda968aeee052cc4f50378bc316cc48e8159bdbeb4"
