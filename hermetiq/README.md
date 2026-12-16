@@ -9,20 +9,46 @@ directory and `.buildkite/`), so that merging upstream rarely conflicts.
 
 The Buildkite pipeline in `.buildkite/pipeline.yml` (slug
 `bb-remote-execution`) tests every non-tag build. On merges to `main` it also
-pushes the bb-scheduler and bb-worker images:
+pushes these images to our private registry:
 
 ```
+us-central1-docker.pkg.dev/hermetiq-cloud/cloud/bb-storage:<YYYYMMDDThhmmssZ>-<commit>
 us-central1-docker.pkg.dev/hermetiq-cloud/cloud/bb-scheduler:<YYYYMMDDThhmmssZ>-<commit>
 us-central1-docker.pkg.dev/hermetiq-cloud/cloud/bb-worker:<YYYYMMDDThhmmssZ>-<commit>
+us-central1-docker.pkg.dev/hermetiq-cloud/cloud/bb-runner-installer:<YYYYMMDDThhmmssZ>-<commit>
 ```
 
 The tags have the same form as upstream's `ghcr.io/buildbarn` tags. The build
 annotations show the tags and digests to use in the buildbarn chart's values.
 
-Both images are built against [Hermetiq's fork of
+All of them use [Hermetiq's fork of
 bb-storage](https://github.com/Hermetiq/bb-storage), at the commit set in
-`MODULE.bazel`. The scheduler and workers have to place blobs the same way as
-the storage frontends, so update that commit when placement changes there.
+`MODULE.bazel`. The bb-storage image is built from that commit. The scheduler and
+workers have to place blobs the same way as storage and its frontends, so deploy
+the images of one build together; they have the same tag. To ship a change to
+bb-storage, update that commit.
+
+### Public releases
+
+Start a build of `main` in Buildkite's UI, with this environment variable:
+
+```
+RELEASE_VERSION=vX.Y.Z
+```
+
+It runs the tests, builds the commit's images, copies them to the public
+registry and signs them:
+
+```
+us-docker.pkg.dev/hermetiq-cloud/hermetiq-public/bb-storage:vX.Y.Z
+us-docker.pkg.dev/hermetiq-cloud/hermetiq-public/bb-scheduler:vX.Y.Z
+us-docker.pkg.dev/hermetiq-cloud/hermetiq-public/bb-worker:vX.Y.Z
+us-docker.pkg.dev/hermetiq-cloud/hermetiq-public/bb-runner-installer:vX.Y.Z
+```
+
+The build's annotation has the values to use in the buildbarn chart. Public tags
+can't be moved or reused: a failed step can be retried, but a different commit
+needs a new version.
 
 Upstream's GitHub Actions workflows in `.github/` publish to
 `ghcr.io/buildbarn` and tag releases. They can't publish from this fork, so
@@ -33,10 +59,14 @@ GitHub Actions should stay disabled for this repository.
 1. Provision the `bk-bb-remote-execution` service account and its Workload
    Identity Federation binding. Allow only `main` builds of the
    `bb-remote-execution` pipeline to impersonate it.
-2. Create the Buildkite pipeline with the slug `bb-remote-execution` for
+2. Provision the `bk-buildbarn-image-sign` service account, which may sign with
+   the key of Hermetiq's public images. Allow only the `sign-release-images`
+   step of `main` builds that were started in the UI to impersonate it. Do this
+   before the first release: without it, images are published but not signed.
+3. Create the Buildkite pipeline with the slug `bb-remote-execution` for
    `git@github.com:Hermetiq/bb-remote-execution.git`, with the usual
    `buildkite-agent pipeline upload` step.
-3. Disable GitHub Actions for the fork.
+4. Disable GitHub Actions for the fork.
 
 ## Syncing with upstream
 

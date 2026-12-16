@@ -5,20 +5,34 @@
 # .github/, but they publish to ghcr.io/buildbarn, which this fork can't write
 # to; this pipeline is what publishes Hermetiq's images.
 #
-# Every non-tag build runs the tests. A merge to main also builds the
-# bb-scheduler and bb-worker images and pushes them to the PRIVATE registry as
-#   us-central1-docker.pkg.dev/hermetiq-cloud/cloud/bb-scheduler:<tag>
-#   us-central1-docker.pkg.dev/hermetiq-cloud/cloud/bb-worker:<tag>
-# where <tag> has upstream's YYYYMMDDThhmmssZ-<commit> form (see
+# Every non-tag build runs the tests. A merge to main also builds the images and
+# pushes them to the PRIVATE registry as
+#   us-central1-docker.pkg.dev/hermetiq-cloud/cloud/<image>:<tag>
+# where <image> is bb-storage, bb-scheduler, bb-worker or bb-runner-installer,
+# and <tag> has upstream's YYYYMMDDThhmmssZ-<commit> form (see
 # hermetiq/BUILD.bazel).
 #
-# The pipeline slug MUST be `bb-remote-execution`: the WIF provider only lets
-# main-branch builds of that slug impersonate bk-bb-remote-execution.
+# To release the images publicly, start a build of main in Buildkite's UI, with
+# the environment variable RELEASE_VERSION=vX.Y.Z. After the steps above, it
+# copies that commit's images to the PUBLIC registry as
+#   us-docker.pkg.dev/hermetiq-cloud/hermetiq-public/<image>:vX.Y.Z
+# and signs them. Public tags can't be moved, so every release needs a new
+# version.
+#
+# The pipeline slug MUST be `bb-remote-execution`, and the signing step's key
+# `sign-release-images`: the WIF provider only lets main-branch builds of that
+# slug impersonate bk-bb-remote-execution, and only that step of those started
+# in the UI bk-buildbarn-image-sign (cloud-native pulumi-iac/buildkite-oidc).
 
 agents:
   queue: "linux-medium"
 
 steps:
+  - label: ":mag: verify release"
+    key: "verify-release"
+    if: build.env("RELEASE_VERSION") != null
+    command: "bash .buildkite/scripts/verify-release.sh"
+
   - label: ":bazel: test"
     key: "test"
     if: build.tag == null
@@ -36,8 +50,10 @@ steps:
     depends_on: "test"
     command: "bash .buildkite/scripts/publish-image.sh {{matrix}}"
     matrix:
+      - "bb-storage"
       - "bb-scheduler"
       - "bb-worker"
+      - "bb-runner-installer"
     concurrency: 1
     concurrency_group: "bb-remote-execution/publish"
     timeout_in_minutes: 60
@@ -50,3 +66,31 @@ steps:
       - gcp-workload-identity-federation#v1.5.0:
           audience: "//iam.googleapis.com/projects/896176954734/locations/global/workloadIdentityPools/buildkite/providers/buildkite-oidc"
           service-account: "bk-bb-remote-execution@hermetiq-cloud.iam.gserviceaccount.com"
+
+  - label: ":docker: promote release images"
+    key: "promote-release-images"
+    if: build.env("RELEASE_VERSION") != null && build.branch == "main" && build.pull_request.id == null && build.tag == null
+    depends_on:
+      - "verify-release"
+      - "publish-images"
+    command: "bash .buildkite/scripts/promote-release-images.sh"
+    concurrency: 1
+    concurrency_group: "bb-remote-execution/release"
+    timeout_in_minutes: 30
+    plugins:
+      - gcp-workload-identity-federation#v1.5.0:
+          audience: "//iam.googleapis.com/projects/896176954734/locations/global/workloadIdentityPools/buildkite/providers/buildkite-oidc"
+          service-account: "bk-bb-remote-execution@hermetiq-cloud.iam.gserviceaccount.com"
+
+  - label: ":closed_lock_with_key: sign release images"
+    key: "sign-release-images"
+    if: build.env("RELEASE_VERSION") != null && build.branch == "main" && build.pull_request.id == null && build.tag == null
+    depends_on: "promote-release-images"
+    command: "bash .buildkite/scripts/sign-release-images.sh"
+    concurrency: 1
+    concurrency_group: "bb-remote-execution/release"
+    timeout_in_minutes: 30
+    plugins:
+      - gcp-workload-identity-federation#v1.5.0:
+          audience: "//iam.googleapis.com/projects/896176954734/locations/global/workloadIdentityPools/buildkite/providers/buildkite-oidc"
+          service-account: "bk-buildbarn-image-sign@hermetiq-cloud.iam.gserviceaccount.com"
