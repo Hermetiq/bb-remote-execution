@@ -329,8 +329,35 @@ func main() {
 				// outputs. Limit the batch size to ensure that
 				// we don't exhaust file descriptors.
 				uploadBatchSize = 100
+
+				// Optional compensation cap that lets
+				// http_execution_timeout_compensators extend the
+				// execution timeout for delays outside the action's
+				// control. Left unset when compensators are not
+				// configured, in which case no suspendable clock is
+				// created and the cap is unused.
+				if m := nativeConfiguration.MaximumExecutionTimeoutCompensation; m != nil {
+					if err := m.CheckValid(); err != nil {
+						return util.StatusWrap(err, "Invalid maximum execution timeout compensation")
+					}
+					maximumExecutionTimeoutCompensation = m.AsDuration()
+				}
+
 			default:
 				return status.Error(codes.InvalidArgument, "No build directory specified")
+			}
+
+			// http_execution_timeout_compensators may be configured
+			// regardless of the build directory backend. A compensation cap
+			// of zero, however, leaves all suspension of the execution
+			// timeout inert, as the base deadline becomes d+0 == d. Reject
+			// this combination up front instead of starting a silently
+			// ineffective reliability feature. The cap is taken from
+			// VirtualBuildDirectoryConfiguration for virtual build
+			// directories, and from NativeBuildDirectoryConfiguration for
+			// native build directories.
+			if len(configuration.HttpExecutionTimeoutCompensators) > 0 && maximumExecutionTimeoutCompensation <= 0 {
+				return status.Error(codes.InvalidArgument, "A positive maximum_execution_timeout_compensation must be set on the build directory when http_execution_timeout_compensators is configured")
 			}
 
 			buildDirectoryIdleInvoker := cleaner.NewIdleInvoker(buildDirectoryCleaner)

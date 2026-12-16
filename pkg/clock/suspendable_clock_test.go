@@ -149,6 +149,83 @@ func TestSuspendableClockNewContextWithTimeout(t *testing.T) {
 	})
 }
 
+func TestSuspendableClockNewContextWithTimeoutZeroMaximumSuspension(t *testing.T) {
+	ctrl := gomock.NewController(t)
+
+	baseClock := mock.NewMockClock(ctrl)
+	// A maximumSuspension of zero is the misconfiguration that
+	// bb_worker historically passed to NewSuspendableClock for native
+	// build directories with http_execution_timeout_compensators. It
+	// makes the base context's deadline d+0 == d, so suspending the
+	// clock is unable to extend it.
+	suspendableClock := clock.NewSuspendableClock(baseClock, 0, time.Second)
+
+	// Create a context with a timeout of five seconds and suspend the
+	// clock for one second during these five seconds. With a positive
+	// cap this would extend the deadline (see
+	// TestSuspendableClockNewContextWithTimeout "Suspension"); with a
+	// cap of zero the base deadline fires first and the suspension is
+	// inert.
+	baseContext := mock.NewMockContext(ctrl)
+	maximumSuspensionContext := mock.NewMockContext(ctrl)
+	maximumSuspensionCancel := mock.NewMockCancelFunc(ctrl)
+	// The base context is created with d+maximumSuspension, which for a
+	// zero cap is exactly d. There is no headroom to absorb suspension.
+	baseClock.EXPECT().NewContextWithTimeout(baseContext, 5*time.Second).
+		Return(maximumSuspensionContext, maximumSuspensionCancel.Call)
+	baseClock.EXPECT().Now().Return(time.Unix(1220, 0))
+	maximumSuspensionDoneChannel := make(chan struct{})
+	maximumSuspensionContext.EXPECT().Done().Return(maximumSuspensionDoneChannel)
+	baseTimer1 := mock.NewMockTimer(ctrl)
+	baseChannel1 := make(chan time.Time)
+	baseClock.EXPECT().NewTimer(5*time.Second).Return(baseTimer1, baseChannel1)
+
+	suspendableContext, suspendableCancel := suspendableClock.NewContextWithTimeout(baseContext, 5*time.Second)
+	suspendableDoneChannel := suspendableContext.Done()
+	require.Empty(t, suspendableDoneChannel)
+
+	baseClock.EXPECT().Now().Return(time.Unix(1222, 0))
+	suspendableClock.Suspend()
+
+	// Recursive suspension should have no effect on the bookkeeping.
+	suspendableClock.Suspend()
+	suspendableClock.Resume()
+
+	baseClock.EXPECT().Now().Return(time.Unix(1223, 0))
+	suspendableClock.Resume()
+
+	// The first base timer fires at wall-clock t+5s. Because the clock
+	// was suspended for one second, the loop recomputes the remaining
+	// unsuspended time and tries to re-arm with a one second timer.
+	baseTimer2 := mock.NewMockTimer(ctrl)
+	baseChannel2 := make(chan time.Time)
+	baseClock.EXPECT().NewTimer(1*time.Second).Return(baseTimer2, baseChannel2)
+
+	baseChannel1 <- time.Unix(1225, 0)
+
+	// The base context (deadline d+0 == 5s) has already elapsed, so the
+	// re-arm is futile: the base context's Done channel wins and the
+	// context expires with DeadlineExceeded at wall-clock time,
+	// regardless of the suspension.
+	baseClock.EXPECT().Now().Return(time.Unix(1225, 0))
+	maximumSuspensionContext.EXPECT().Err().Return(context.DeadlineExceeded)
+	baseTimer2.EXPECT().Stop().Return(true)
+
+	close(maximumSuspensionDoneChannel)
+
+	<-suspendableContext.Done()
+	require.Equal(t, context.DeadlineExceeded, suspendableContext.Err())
+
+	maximumSuspensionCancel.EXPECT().Call()
+	suspendableCancel()
+
+	// Only four seconds of unsuspended time elapsed before the deadline
+	// fired: the one second of suspension could not be absorbed, because
+	// the cap is zero. Contrast with the "Suspension" test, where a
+	// positive cap lets the action run its full five seconds unsuspended.
+	require.Equal(t, 4*time.Second, suspendableContext.Value(clock.UnsuspendedDurationKey{}))
+}
+
 func TestSuspendableClockNewTimer(t *testing.T) {
 	ctrl := gomock.NewController(t)
 
