@@ -32,7 +32,14 @@ func TestNewFilePoolFromConfigurationNoBackend(t *testing.T) {
 func TestNewFilePoolFromConfigurationBlockDevice(t *testing.T) {
 	// A block-device-backed file pool pointing at a regular file
 	// should be created successfully.
-	path := filepath.Join(t.TempDir(), "blockdevice")
+	//
+	// File pools can't be closed, meaning the file remains in use until
+	// the test process exits. Windows doesn't permit removing such files,
+	// which would cause t.TempDir() to fail the test.
+	directory, err := os.MkdirTemp("", "blockdevice")
+	require.NoError(t, err)
+	t.Cleanup(func() { os.RemoveAll(directory) })
+	path := filepath.Join(directory, "blockdevice")
 	filePool, err := pool.NewFilePoolFromConfiguration(&filesystem.FilePoolConfiguration{
 		Backend: &filesystem.FilePoolConfiguration_BlockDevice{
 			BlockDevice: &blockdevice.Configuration{

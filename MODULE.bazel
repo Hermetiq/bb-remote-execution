@@ -13,7 +13,7 @@ bazel_dep(name = "googleapis", version = "0.0.0-20261103-57aa4dbc")
 bazel_dep(name = "platforms", version = "1.1.0")
 bazel_dep(name = "protobuf", version = "36.2")
 bazel_dep(name = "rules_go", version = "0.65.0")
-bazel_dep(name = "rules_img", version = "0.3.11")
+bazel_dep(name = "rules_img", version = "0.3.28")
 bazel_dep(name = "rules_jsonnet", version = "0.7.2")
 bazel_dep(name = "toolchains_llvm", version = "1.13.0")
 
@@ -23,14 +23,18 @@ git_override(
     remote = "https://github.com/bazelbuild/remote-apis.git",
 )
 
+# Use Hermetiq's fork of bb-storage, so that the scheduler and workers place
+# blobs the same way as its frontends. Don't add a matching replace directive to
+# go.mod: Gazelle would then treat bb-storage as a Go module of its own, which
+# conflicts with this override and breaks "bazel mod tidy".
 git_override(
     module_name = "com_github_buildbarn_bb_storage",
-    commit = "c372524a001a93da478ac546b39c5fd12576f55a",
+    commit = "68a2ce6b6ea7305fe2e0f9da9d765913a386ed35",
     patches = [
         "//:patches/com_github_buildbarn_bb_storage/verify-multichunk-reassembly.diff",
         "//:patches/com_github_buildbarn_bb_storage/cdc-drift-fallback.diff",
     ],
-    remote = "https://github.com/buildbarn/bb-storage.git",
+    remote = "https://github.com/Hermetiq/bb-storage.git",
 )
 
 git_override(

@@ -4,9 +4,9 @@ load("@rules_img//img:push.bzl", "image_push")
 # They live in this directory so that merges from upstream don't conflict
 # with them. See README.md.
 
-# Pushes the bb_scheduler image to Hermetiq's private Artifact Registry
-# repository. Upstream's //cmd/bb_scheduler:bb_scheduler_container_push
-# pushes to ghcr.io/buildbarn instead, which this fork can't write to.
+# Push the bb_scheduler and bb_worker images to Hermetiq's private Artifact
+# Registry repository. Upstream's //cmd/bb_*:bb_*_container_push targets push
+# to ghcr.io/buildbarn instead, which this fork can't write to.
 #
 # The tag has the same YYYYMMDDThhmmssZ-<commit> form as upstream's images.
 # It is derived from the checked out commit by tools/workspace-status.sh,
@@ -20,5 +20,14 @@ image_push(
     tag_file = "@com_github_buildbarn_bb_storage//tools:stamped_tags",
     # Don't build container image unless explicitly requested, as
     # building all variants can be time-consuming.
+    tags = ["manual"],
+)
+
+image_push(
+    name = "bb_worker_container_push",
+    image = "//cmd/bb_worker:bb_worker_container",
+    registry = "us-central1-docker.pkg.dev",
+    repository = "hermetiq-cloud/cloud/bb-worker",
+    tag_file = "@com_github_buildbarn_bb_storage//tools:stamped_tags",
     tags = ["manual"],
 )

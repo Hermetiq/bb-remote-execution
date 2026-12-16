@@ -6,8 +6,9 @@
 # to; this pipeline is what publishes Hermetiq's images.
 #
 # Every non-tag build runs the tests. A merge to main also builds the
-# bb-scheduler image and pushes it to the PRIVATE registry as
+# bb-scheduler and bb-worker images and pushes them to the PRIVATE registry as
 #   us-central1-docker.pkg.dev/hermetiq-cloud/cloud/bb-scheduler:<tag>
+#   us-central1-docker.pkg.dev/hermetiq-cloud/cloud/bb-worker:<tag>
 # where <tag> has upstream's YYYYMMDDThhmmssZ-<commit> form (see
 # hermetiq/BUILD.bazel).
 #
@@ -29,11 +30,14 @@ steps:
       paths:
         - ".bkcache"
 
-  - label: ":docker: publish bb-scheduler (main)"
-    key: "publish-scheduler-image"
+  - label: ":docker: publish {{matrix}} (main)"
+    key: "publish-images"
     if: build.branch == "main" && build.pull_request.id == null && build.tag == null
     depends_on: "test"
-    command: "bash .buildkite/scripts/publish-scheduler-image.sh"
+    command: "bash .buildkite/scripts/publish-image.sh {{matrix}}"
+    matrix:
+      - "bb-scheduler"
+      - "bb-worker"
     concurrency: 1
     concurrency_group: "bb-remote-execution/publish"
     timeout_in_minutes: 60

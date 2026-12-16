@@ -75,7 +75,7 @@ func (h *inMemoryPreviousExecutionStatsHandle) GetMutableProto() *iscc.PreviousE
 	return h.stats
 }
 
-func (h *inMemoryPreviousExecutionStatsHandle) Release(isDirty bool) {
+func (*inMemoryPreviousExecutionStatsHandle) Release(isDirty bool) {
 }
 
 // TestInMemoryBuildQueueFeedbackDrivenLargestClassNoRetry is a true

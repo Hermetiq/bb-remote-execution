@@ -29,5 +29,7 @@ workflows_template.getWorkflows(
       run: 'bazel test --test_output=errors //pkg/filesystem/virtual/winfsp:file_system_integration_test',
       'if': "matrix.host.platform_name == 'windows_amd64'",
     },
-  ]
+  ],
+  // The Hermetiq fork doesn't build the other platforms for now.
+  crossPlatforms=['linux_arm64'],
 )

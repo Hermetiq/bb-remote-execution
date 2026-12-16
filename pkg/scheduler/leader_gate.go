@@ -687,66 +687,81 @@ func runBuildQueueStateUnary[Req, Resp any](
 	}
 }
 
+// GetOperation forwards or locally processes a GetOperation request.
 func (g *LeaderGate) GetOperation(ctx context.Context, req *buildqueuestate.GetOperationRequest) (*buildqueuestate.GetOperationResponse, error) {
 	return runBuildQueueStateUnary(ctx, g, req, g.bq.GetOperation, func(ctx context.Context, c buildqueuestate.BuildQueueStateClient, r *buildqueuestate.GetOperationRequest) (*buildqueuestate.GetOperationResponse, error) {
 		return c.GetOperation(ctx, r)
 	})
 }
 
+// ListOperations forwards or locally processes a ListOperations request.
 func (g *LeaderGate) ListOperations(ctx context.Context, req *buildqueuestate.ListOperationsRequest) (*buildqueuestate.ListOperationsResponse, error) {
 	return runBuildQueueStateUnary(ctx, g, req, g.bq.ListOperations, func(ctx context.Context, c buildqueuestate.BuildQueueStateClient, r *buildqueuestate.ListOperationsRequest) (*buildqueuestate.ListOperationsResponse, error) {
 		return c.ListOperations(ctx, r)
 	})
 }
 
+// KillOperations forwards or locally processes a KillOperations request.
 func (g *LeaderGate) KillOperations(ctx context.Context, req *buildqueuestate.KillOperationsRequest) (*emptypb.Empty, error) {
 	return runBuildQueueStateUnary(ctx, g, req, g.bq.KillOperations, func(ctx context.Context, c buildqueuestate.BuildQueueStateClient, r *buildqueuestate.KillOperationsRequest) (*emptypb.Empty, error) {
 		return c.KillOperations(ctx, r)
 	})
 }
 
+// ListPlatformQueues forwards or locally processes a ListPlatformQueues
+// request.
 func (g *LeaderGate) ListPlatformQueues(ctx context.Context, req *emptypb.Empty) (*buildqueuestate.ListPlatformQueuesResponse, error) {
 	return runBuildQueueStateUnary(ctx, g, req, g.bq.ListPlatformQueues, func(ctx context.Context, c buildqueuestate.BuildQueueStateClient, r *emptypb.Empty) (*buildqueuestate.ListPlatformQueuesResponse, error) {
 		return c.ListPlatformQueues(ctx, r)
 	})
 }
 
+// ListInvocationChildren forwards or locally processes a
+// ListInvocationChildren request.
 func (g *LeaderGate) ListInvocationChildren(ctx context.Context, req *buildqueuestate.ListInvocationChildrenRequest) (*buildqueuestate.ListInvocationChildrenResponse, error) {
 	return runBuildQueueStateUnary(ctx, g, req, g.bq.ListInvocationChildren, func(ctx context.Context, c buildqueuestate.BuildQueueStateClient, r *buildqueuestate.ListInvocationChildrenRequest) (*buildqueuestate.ListInvocationChildrenResponse, error) {
 		return c.ListInvocationChildren(ctx, r)
 	})
 }
 
+// ListQueuedOperations forwards or locally processes a
+// ListQueuedOperations request.
 func (g *LeaderGate) ListQueuedOperations(ctx context.Context, req *buildqueuestate.ListQueuedOperationsRequest) (*buildqueuestate.ListQueuedOperationsResponse, error) {
 	return runBuildQueueStateUnary(ctx, g, req, g.bq.ListQueuedOperations, func(ctx context.Context, c buildqueuestate.BuildQueueStateClient, r *buildqueuestate.ListQueuedOperationsRequest) (*buildqueuestate.ListQueuedOperationsResponse, error) {
 		return c.ListQueuedOperations(ctx, r)
 	})
 }
 
+// ListWorkers forwards or locally processes a ListWorkers request.
 func (g *LeaderGate) ListWorkers(ctx context.Context, req *buildqueuestate.ListWorkersRequest) (*buildqueuestate.ListWorkersResponse, error) {
 	return runBuildQueueStateUnary(ctx, g, req, g.bq.ListWorkers, func(ctx context.Context, c buildqueuestate.BuildQueueStateClient, r *buildqueuestate.ListWorkersRequest) (*buildqueuestate.ListWorkersResponse, error) {
 		return c.ListWorkers(ctx, r)
 	})
 }
 
+// TerminateWorkers forwards or locally processes a TerminateWorkers
+// request.
 func (g *LeaderGate) TerminateWorkers(ctx context.Context, req *buildqueuestate.TerminateWorkersRequest) (*emptypb.Empty, error) {
 	return runBuildQueueStateUnary(ctx, g, req, g.bq.TerminateWorkers, func(ctx context.Context, c buildqueuestate.BuildQueueStateClient, r *buildqueuestate.TerminateWorkersRequest) (*emptypb.Empty, error) {
 		return c.TerminateWorkers(ctx, r)
 	})
 }
 
+// ListDrains forwards or locally processes a ListDrains request.
 func (g *LeaderGate) ListDrains(ctx context.Context, req *buildqueuestate.ListDrainsRequest) (*buildqueuestate.ListDrainsResponse, error) {
 	return runBuildQueueStateUnary(ctx, g, req, g.bq.ListDrains, func(ctx context.Context, c buildqueuestate.BuildQueueStateClient, r *buildqueuestate.ListDrainsRequest) (*buildqueuestate.ListDrainsResponse, error) {
 		return c.ListDrains(ctx, r)
 	})
 }
 
+// AddDrain forwards or locally processes an AddDrain request.
 func (g *LeaderGate) AddDrain(ctx context.Context, req *buildqueuestate.AddOrRemoveDrainRequest) (*emptypb.Empty, error) {
 	return runBuildQueueStateUnary(ctx, g, req, g.bq.AddDrain, func(ctx context.Context, c buildqueuestate.BuildQueueStateClient, r *buildqueuestate.AddOrRemoveDrainRequest) (*emptypb.Empty, error) {
 		return c.AddDrain(ctx, r)
 	})
 }
 
+// RemoveDrain forwards or locally processes a RemoveDrain request.
 func (g *LeaderGate) RemoveDrain(ctx context.Context, req *buildqueuestate.AddOrRemoveDrainRequest) (*emptypb.Empty, error) {
 	return runBuildQueueStateUnary(ctx, g, req, g.bq.RemoveDrain, func(ctx context.Context, c buildqueuestate.BuildQueueStateClient, r *buildqueuestate.AddOrRemoveDrainRequest) (*emptypb.Empty, error) {
 		return c.RemoveDrain(ctx, r)
