@@ -34,24 +34,27 @@ func NewStorageFlushingBuildExecutor(base BuildExecutor, flush StorageFlusher) B
 func (be *storageFlushingBuildExecutor) Execute(ctx context.Context, filePool pool.FilePool, monitor access.UnreadDirectoryMonitor, digestFunction digest.Function, request *remoteworker.DesiredState_Executing, executionStateUpdates chan<- *remoteworker.CurrentState_Executing) *remoteexecution.ExecuteResponse {
 	response := be.BuildExecutor.Execute(ctx, filePool, monitor, digestFunction, request, executionStateUpdates)
 	if err := be.flush(ctx); err != nil {
-		attachErrorToExecuteResponse(response, err)
-
-		// Due to flushing failing, some of the outputs
-		// referenced by the Execute Response may not be present
-		// in the Content Addressable Storage. Even with the
-		// error attached to the Execute Response, Bazel will
-		// try to access some of the outputs.
-		//
-		// Prune all digests from the response, as we want Bazel
-		// to print the error above, as opposed to print errors
-		// related to fetching nonexistent blobs.
-		if result := response.Result; result != nil {
-			result.OutputFiles = nil
-			result.OutputDirectories = nil
-			result.StdoutDigest = nil
-			result.StderrDigest = nil
-		}
-		response.ServerLogs = nil
+		attachFlushErrorToExecuteResponse(response, err)
 	}
 	return response
+}
+
+func attachFlushErrorToExecuteResponse(response *remoteexecution.ExecuteResponse, err error) {
+	attachErrorToExecuteResponse(response, err)
+
+	// Due to flushing failing, some of the outputs referenced by the
+	// Execute Response may not be present in the Content Addressable
+	// Storage. Even with the error attached to the Execute Response,
+	// Bazel will try to access some of the outputs.
+	//
+	// Prune all digests from the response, as we want Bazel to print the
+	// error above, as opposed to print errors related to fetching
+	// nonexistent blobs.
+	if result := response.Result; result != nil {
+		result.OutputFiles = nil
+		result.OutputDirectories = nil
+		result.StdoutDigest = nil
+		result.StderrDigest = nil
+	}
+	response.ServerLogs = nil
 }
