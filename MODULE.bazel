@@ -29,7 +29,7 @@ git_override(
 # conflicts with this override and breaks "bazel mod tidy".
 git_override(
     module_name = "com_github_buildbarn_bb_storage",
-    commit = "68a2ce6b6ea7305fe2e0f9da9d765913a386ed35",
+    commit = "7c1266dd93cd60bf015af74cff3a77ff8bf607d2",
     patches = [
         "//:patches/com_github_buildbarn_bb_storage/verify-multichunk-reassembly.diff",
         "//:patches/com_github_buildbarn_bb_storage/cdc-drift-fallback.diff",
