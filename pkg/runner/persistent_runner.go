@@ -390,11 +390,8 @@ func (server *PersistentRunner) ExecuteInPersistentWorker(ctx context.Context, r
 		default:
 		}
 		if errors.Is(err, ErrWorkerExitedBeforeRequest) {
-			// The worker had already exited and nothing was sent to it
-			// (either observed before the write, or the first write failed
-			// with zero bytes during the death→reaped window). The proto
-			// contract guarantees that the caller may create a new session
-			// and resend the same request.
+			// The worker exited right before sending the request, and
+			// hadn't been reaped when checking for this above.
 			return nil, status.Error(codes.NotFound, "Persistent worker process has already exited")
 		}
 		return nil, util.StatusWrapWithCode(err, codes.Unavailable, "Persistent worker exchange failed")
