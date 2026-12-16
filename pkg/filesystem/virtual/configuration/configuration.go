@@ -1,6 +1,8 @@
 package configuration
 
 import (
+	"time"
+
 	"github.com/buildbarn/bb-remote-execution/pkg/filesystem/virtual"
 	"github.com/buildbarn/bb-remote-execution/pkg/filesystem/virtual/nfsv4"
 	pb "github.com/buildbarn/bb-remote-execution/pkg/proto/configuration/filesystem/virtual"
@@ -70,9 +72,16 @@ func (m *nfsv4Mount) Expose(terminationGroup program.Group, rootDirectory virtua
 	if err := enforcedLeaseTime.CheckValid(); err != nil {
 		return util.StatusWrap(err, "Invalid enforced lease time")
 	}
+	if enforcedLeaseTime.AsDuration() <= 0 {
+		return status.Error(codes.InvalidArgument, "Enforced lease time must be greater than zero")
+	}
 	announcedLeaseTime := m.configuration.AnnouncedLeaseTime
 	if err := announcedLeaseTime.CheckValid(); err != nil {
 		return util.StatusWrap(err, "Invalid announced lease time")
+	}
+	if announcedLeaseTime.AsDuration() < time.Second {
+		// NFSv4 announces the lease time in whole seconds.
+		return status.Error(codes.InvalidArgument, "Announced lease time must be at least one second")
 	}
 
 	authenticator := rpcserver.AllowAuthenticator
