@@ -1,5 +1,5 @@
 diff --git pkg/cas/get_bytes.go pkg/cas/get_bytes.go
-index 68b7413..fe0aaae 100644
+index 68b7413..573360e 100644
 --- pkg/cas/get_bytes.go
 +++ pkg/cas/get_bytes.go
 @@ -34,12 +34,50 @@ func GetBytes(ctx context.Context, chunkBytesReader reader.Reader[[]byte], chunk
@@ -15,7 +15,7 @@ index 68b7413..fe0aaae 100644
 +		// CDC parameters that differ from the current ones. Fall
 +		// back to the chunk mapping, which is keyed by the blob
 +		// digest and independent of the CDC parameters.
-+		mapping, mappingErr := chunkMappingFetcher.FetchChunkMapping(ctx, d)
++		mapping, mappingErr := FetchChunkMapping(ctx, chunkMappingFetcher, d)
 +		if mappingErr == nil {
 +			return readBytesFromMapping(ctx, chunkBytesReader, d, mapping)
 +		}
@@ -27,7 +27,7 @@ index 68b7413..fe0aaae 100644
 +		// observe the same failure as before the fallback.
 +		return nil, err
 +	}
-+	mapping, mappingErr := chunkMappingFetcher.FetchChunkMapping(ctx, d)
++	mapping, mappingErr := FetchChunkMapping(ctx, chunkMappingFetcher, d)
 +	if mappingErr == nil {
 +		return readBytesFromMapping(ctx, chunkBytesReader, d, mapping)
  	}
@@ -70,7 +70,7 @@ index 43e7d6a..016aa7b 100644
  	got, err := cas.GetBytes(ctx, chunkBytesReader, chunkMappingFetcher, multiChunkParams, d, 1024)
  	testutil.RequireEqualStatus(t, status.Error(codes.NotFound, "Could not fetch chunk mapping: Mapping not found"), err)
 diff --git pkg/cas/get_reader.go pkg/cas/get_reader.go
-index e8ed7f8..4df08eb 100644
+index e8ed7f8..578621d 100644
 --- pkg/cas/get_reader.go
 +++ pkg/cas/get_reader.go
 @@ -17,6 +17,11 @@ import (
@@ -100,7 +100,7 @@ index e8ed7f8..4df08eb 100644
 +		// Fall back to the chunk mapping, as the blob may have
 +		// been stored as multiple chunks under different CDC
 +		// parameters.
-+		mapping, mappingErr := chunkMappingFetcher.FetchChunkMapping(ctx, d)
++		mapping, mappingErr := FetchChunkMapping(ctx, chunkMappingFetcher, d)
 +		if mappingErr == nil {
 +			return newMappingReader(ctx, chunkBytesReader, d, mapping, offset)
 +		}
@@ -115,7 +115,7 @@ index e8ed7f8..4df08eb 100644
 -	mapping, err := chunkMappingFetcher.FetchChunkMapping(ctx, d)
 -	if err != nil {
 -		return nil, util.StatusWrap(err, "Could not fetch chunk mapping")
-+	mapping, mappingErr := chunkMappingFetcher.FetchChunkMapping(ctx, d)
++	mapping, mappingErr := FetchChunkMapping(ctx, chunkMappingFetcher, d)
 +	if mappingErr == nil {
 +		return newMappingReader(ctx, chunkBytesReader, d, mapping, offset)
 +	}
@@ -143,7 +143,7 @@ index e8ed7f8..4df08eb 100644
  	offsetDigests := mapping.GetDigests(d.GetInstanceName())[index:]
  	r := chunk.NewReaderFromDigests(ctx, offsetDigests, chunkBytesReader)
 diff --git pkg/cas/into_writer.go pkg/cas/into_writer.go
-index eb207ff..693dff0 100644
+index eb207ff..141e935 100644
 --- pkg/cas/into_writer.go
 +++ pkg/cas/into_writer.go
 @@ -24,6 +24,11 @@ import (
@@ -175,7 +175,7 @@ index eb207ff..693dff0 100644
 +		// Fall back to the chunk mapping, as the blob may have
 +		// been stored as multiple chunks under different CDC
 +		// parameters.
-+		mapping, mappingErr := chunkMappingFetcher.FetchChunkMapping(ctx, d)
++		mapping, mappingErr := FetchChunkMapping(ctx, chunkMappingFetcher, d)
 +		if mappingErr == nil {
 +			return writeMappingIntoWriter(ctx, chunkBytesReader, d, mapping, offset, w)
 +		}
@@ -187,7 +187,7 @@ index eb207ff..693dff0 100644
 +		return err
 +	}
 +
-+	mapping, mappingErr := chunkMappingFetcher.FetchChunkMapping(ctx, d)
++	mapping, mappingErr := FetchChunkMapping(ctx, chunkMappingFetcher, d)
 +	if mappingErr == nil {
 +		return writeMappingIntoWriter(ctx, chunkBytesReader, d, mapping, offset, w)
 +	}
@@ -221,13 +221,19 @@ index eb207ff..693dff0 100644
  	index, chunkOffset := mapping.FindChunkOffset(uint64(offset))
  	// When the entire blob is written, the bytes streamed through the
 diff --git pkg/cas/is_single_chunk.go pkg/cas/is_single_chunk.go
-index d3abbbe..244317f 100644
+index d3abbbe..c1bf4e1 100644
 --- pkg/cas/is_single_chunk.go
 +++ pkg/cas/is_single_chunk.go
-@@ -3,9 +3,27 @@ package cas
+@@ -1,11 +1,48 @@
+ package cas
+ 
  import (
++	"context"
++
  	remoteexecution "github.com/bazelbuild/remote-apis/build/bazel/remote/execution/v2"
++	"github.com/buildbarn/bb-storage/pkg/blobstore/chunk"
  	"github.com/buildbarn/bb-storage/pkg/digest"
++	"github.com/buildbarn/bb-storage/pkg/util"
 +
 +	"google.golang.org/grpc/codes"
 +	"google.golang.org/grpc/status"
@@ -252,8 +258,23 @@ index d3abbbe..244317f 100644
 +func isNotFound(err error) bool {
 +	return status.Code(err) == codes.NotFound
 +}
++
++// FetchChunkMapping fetches the chunk mapping of a blob, returning
++// NotFound if it has none.
++//
++// Servers return Unimplemented if a chunk mapping is requested for a
++// blob that they store as a single chunk, regardless of whether the blob
++// exists. Returning that to the caller would hide that the blob is
++// absent, and prevent clients from uploading it again.
++func FetchChunkMapping(ctx context.Context, chunkMappingFetcher chunk.MappingFetcher, d digest.Digest) (chunk.Mapping, error) {
++	mapping, err := chunkMappingFetcher.FetchChunkMapping(ctx, d)
++	if status.Code(err) == codes.Unimplemented {
++		return chunk.Mapping{}, util.StatusWrapWithCode(err, codes.NotFound, "Blob has no chunk mapping")
++	}
++	return mapping, err
++}
 diff --git pkg/cas/read_blob_at.go pkg/cas/read_blob_at.go
-index 580ab8c..0971490 100644
+index 580ab8c..30a27dd 100644
 --- pkg/cas/read_blob_at.go
 +++ pkg/cas/read_blob_at.go
 @@ -29,6 +29,13 @@ import (
@@ -288,7 +309,7 @@ index 580ab8c..0971490 100644
 +		// Fall back to the chunk mapping, as the blob may have
 +		// been stored as multiple chunks under different CDC
 +		// parameters.
-+		mapping, mappingErr := chunkMappingFetcher.FetchChunkMapping(ctx, d)
++		mapping, mappingErr := FetchChunkMapping(ctx, chunkMappingFetcher, d)
 +		if mappingErr == nil {
 +			return readBlobAtFromMapping(ctx, chunkBytesReader, d, mapping, buf, offset)
 +		}
@@ -300,7 +321,7 @@ index 580ab8c..0971490 100644
 +		return 0, err
 +	}
 +
-+	mapping, mappingErr := chunkMappingFetcher.FetchChunkMapping(ctx, d)
++	mapping, mappingErr := FetchChunkMapping(ctx, chunkMappingFetcher, d)
 +	if mappingErr == nil {
 +		return readBlobAtFromMapping(ctx, chunkBytesReader, d, mapping, buf, offset)
 +	}
@@ -337,7 +358,7 @@ index 580ab8c..0971490 100644
  	index, chunkOffset := mapping.FindChunkOffset(uint64(offset))
  
 diff --git pkg/cas/stream_reader.go pkg/cas/stream_reader.go
-index 76036ea..a08c0e9 100644
+index 76036ea..319af88 100644
 --- pkg/cas/stream_reader.go
 +++ pkg/cas/stream_reader.go
 @@ -5,6 +5,7 @@ import (
@@ -362,7 +383,7 @@ index 76036ea..a08c0e9 100644
 +		// Fall back to the chunk mapping, as the blob may have
 +		// been stored as multiple chunks under different CDC
 +		// parameters.
-+		mapping, mappingErr := r.readInfo.ChunkMappingFetcher.FetchChunkMapping(ctx, d)
++		mapping, mappingErr := FetchChunkMapping(ctx, r.readInfo.ChunkMappingFetcher, d)
 +		if mappingErr == nil {
 +			return newValidatingMappingReader(ctx, r.readInfo.ChunkBytesReader, d, mapping), nil
 +		}
@@ -373,7 +394,7 @@ index 76036ea..a08c0e9 100644
 +		// chunk NotFound error.
 +		return nil, err
 +	}
-+	mapping, mappingErr := r.readInfo.ChunkMappingFetcher.FetchChunkMapping(ctx, d)
++	mapping, mappingErr := FetchChunkMapping(ctx, r.readInfo.ChunkMappingFetcher, d)
 +	if mappingErr == nil {
 +		return newValidatingMappingReader(ctx, r.readInfo.ChunkBytesReader, d, mapping), nil
 +	}

@@ -389,8 +389,10 @@ func TestPrefetchingBuildExecutor(t *testing.T) {
 			}, nil)
 		chunkStorage.EXPECT().Prefetch(gomock.Any(), fileDigest.ToSingletonSet()).
 			Return(status.Error(codes.NotFound, "Blob not found"))
+		// bb_storage refuses to look up chunk mappings of blobs that
+		// are small enough to be stored as a single chunk.
 		chunkMappingFetcher.EXPECT().FetchChunkMapping(gomock.Any(), fileDigest).
-			Return(chunk.Mapping{}, status.Error(codes.NotFound, "Chunk mapping not found"))
+			Return(chunk.Mapping{}, status.Error(codes.Unimplemented, "This server does not implement trivial GetChunkMappings"))
 
 		wantStatus, err := status.New(codes.FailedPrecondition, "Failed to prefetch file \"hello.txt\": Blob not found").WithDetails(
 			&errdetails.PreconditionFailure{
