@@ -128,6 +128,13 @@ func main() {
 		}
 
 		var adoptionWindow, recoveredGracePeriod, relayDrainPeriod time.Duration
+		// peerTimeout bounds each per-phase peer wait during a takeover and is
+		// shared by both sides (the leader's NewHandoverServer and the
+		// candidate's RunCoordinatorLoop -> ExecuteTakeOver). Deriving the
+		// candidate's overall deadline from this same value keeps the two
+		// sides on the same side of the commit timeline (see
+		// handoverCandidateTimeout).
+		peerTimeout := scheduler.DefaultHandoverPeerTimeout
 		if coordCfg := configuration.Coordinator; coordCfg != nil {
 			if coordCfg.AdoptionWindow != nil {
 				if err := coordCfg.AdoptionWindow.CheckValid(); err != nil {
@@ -322,7 +329,7 @@ func main() {
 			return util.StatusWrap(err, "Build queue state gRPC server failure")
 		}
 		if len(configuration.HandoverGrpcServers) > 0 {
-			handoverServer := scheduler.NewHandoverServer(gate, coordClient, scheduler.DefaultHandoverPeerTimeout)
+			handoverServer := scheduler.NewHandoverServer(gate, coordClient, peerTimeout)
 			if err := bb_grpc.NewServersFromConfigurationAndServe(
 				configuration.HandoverGrpcServers,
 				func(s grpc.ServiceRegistrar) {
@@ -367,6 +374,7 @@ func main() {
 					coordClient,
 					selfEndpoints,
 					relayDrainPeriod,
+					peerTimeout,
 					func() {
 						lifecycleState.MarkReadyAndWait(dependenciesGroup)
 					},

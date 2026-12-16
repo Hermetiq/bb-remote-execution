@@ -208,6 +208,7 @@ func TestLeaderGateZeroDowntimeHandoverAndRelay(t *testing.T) {
 		endpointsN,
 		endpointsO,
 		1,
+		scheduler.DefaultHandoverPeerTimeout,
 	))
 	require.Equal(t, scheduler.GateRoleRetired, gateO.Role())
 	require.Equal(t, scheduler.GateRoleLeader, gateN.Role())

@@ -109,7 +109,7 @@ func TestCoordinatorLoopWaitsForTakeoverBeforeServingOrDraining(t *testing.T) {
 			go func() {
 				result <- scheduler.RunCoordinatorLoop(ctx, gate,
 					func(string) (grpc.ClientConnInterface, error) { return handoverConn, nil },
-					coordinator.NewCoordinatorClient(coordConn), selfEndpoints, 20*time.Millisecond,
+					coordinator.NewCoordinatorClient(coordConn), selfEndpoints, 20*time.Millisecond, scheduler.DefaultHandoverPeerTimeout,
 					func() { ready.Store(true) }, nil)
 			}()
 			select {

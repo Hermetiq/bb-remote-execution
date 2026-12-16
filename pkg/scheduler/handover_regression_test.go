@@ -143,7 +143,7 @@ func TestCoordinatorLoopFailedTakeoverNeverReady(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	var ready atomic.Bool
-	err := scheduler.RunCoordinatorLoop(ctx, gate, nil, coordinator.NewCoordinatorClient(conn), &schedulerhandover.LeaderEndpoints{LeaderId: "new"}, time.Millisecond, func() { ready.Store(true) }, nil)
+	err := scheduler.RunCoordinatorLoop(ctx, gate, nil, coordinator.NewCoordinatorClient(conn), &schedulerhandover.LeaderEndpoints{LeaderId: "new"}, time.Millisecond, scheduler.DefaultHandoverPeerTimeout, func() { ready.Store(true) }, nil)
 	require.Error(t, err)
 	require.False(t, ready.Load())
 	require.Equal(t, scheduler.GateRoleFenced, gate.Role())
@@ -169,7 +169,7 @@ func TestCoordinatorLoopWatchFailurePermanentlyFences(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	go func() {
-		result <- scheduler.RunCoordinatorLoop(ctx, gate, nil, coordinator.NewCoordinatorClient(conn), &schedulerhandover.LeaderEndpoints{LeaderId: "self"}, time.Millisecond, func() { close(ready) }, nil)
+		result <- scheduler.RunCoordinatorLoop(ctx, gate, nil, coordinator.NewCoordinatorClient(conn), &schedulerhandover.LeaderEndpoints{LeaderId: "self"}, time.Millisecond, scheduler.DefaultHandoverPeerTimeout, func() { close(ready) }, nil)
 	}()
 	select {
 	case <-ready:
@@ -268,7 +268,7 @@ func TestHandoverResolvesAmbiguousTransfer(t *testing.T) {
 			})
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			err := scheduler.ExecuteTakeOver(ctx, newGate, func(string) (grpc.ClientConnInterface, error) { return conn, nil }, newCoordinator, newEndpoints, oldEndpoints, 7)
+			err := scheduler.ExecuteTakeOver(ctx, newGate, func(string) (grpc.ClientConnInterface, error) { return conn, nil }, newCoordinator, newEndpoints, oldEndpoints, 7, scheduler.DefaultHandoverPeerTimeout)
 			if scenario.unresolved || scenario.rejected {
 				require.Error(t, err)
 				require.Equal(t, scheduler.GateRoleFollower, newGate.Role())
@@ -471,7 +471,7 @@ func TestExecuteTakeOverRejectsIncompleteSnapshot(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	err = scheduler.ExecuteTakeOver(ctx, gate, func(string) (grpc.ClientConnInterface, error) { return conn, nil }, nil, handoverTestEndpoints("new"), handoverTestEndpoints("old"), 7)
+	err = scheduler.ExecuteTakeOver(ctx, gate, func(string) (grpc.ClientConnInterface, error) { return conn, nil }, nil, handoverTestEndpoints("new"), handoverTestEndpoints("old"), 7, scheduler.DefaultHandoverPeerTimeout)
 	require.Equal(t, codes.DataLoss, status.Code(err))
 
 	select {
@@ -574,7 +574,7 @@ func TestCoordinatorLoopRateLimitsShutdownHandoverRequests(t *testing.T) {
 	defer cancel()
 	ready, result := make(chan struct{}), make(chan error, 1)
 	go func() {
-		result <- scheduler.RunCoordinatorLoop(ctx, gate, nil, coordinator.NewCoordinatorClient(conn), self, 1500*time.Millisecond, func() { close(ready) }, nil)
+		result <- scheduler.RunCoordinatorLoop(ctx, gate, nil, coordinator.NewCoordinatorClient(conn), self, 1500*time.Millisecond, scheduler.DefaultHandoverPeerTimeout, func() { close(ready) }, nil)
 	}()
 	select {
 	case <-ready:
@@ -618,6 +618,7 @@ func TestNewHandoverServerDefaultsNonPositivePeerTimeout(t *testing.T) {
 		handoverTestEndpoints("new"),
 		handoverTestEndpoints("old"),
 		7,
+		scheduler.DefaultHandoverPeerTimeout,
 	))
 	require.Equal(t, scheduler.GateRoleLeader, gateN.Role())
 	require.Equal(t, scheduler.GateRoleRetired, gateO.Role())
@@ -815,7 +816,7 @@ func TestCoordinatorLoopUpdatesRetiredLeaderOnChainedHandover(t *testing.T) {
 	ready := make(chan struct{})
 	loopDone := make(chan error, 1)
 	go func() {
-		loopDone <- scheduler.RunCoordinatorLoop(ctx, gate, nil, coordinator.NewCoordinatorClient(coordConn), self, time.Second, func() { close(ready) }, nil)
+		loopDone <- scheduler.RunCoordinatorLoop(ctx, gate, nil, coordinator.NewCoordinatorClient(coordConn), self, time.Second, scheduler.DefaultHandoverPeerTimeout, func() { close(ready) }, nil)
 	}()
 
 	select {
@@ -848,4 +849,121 @@ func TestCoordinatorLoopUpdatesRetiredLeaderOnChainedHandover(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("coordinator loop did not exit")
 	}
+}
+
+// delayedTransferServer is a fake leader that completes the snapshot and
+// restore exchange immediately, then pauses before sending the
+// LeadershipTransferred message. This models a slow-but-leader-tolerated
+// TransferLeadership CAS, exercising the candidate's deadline during the
+// window between restore acknowledgement and leadership transfer.
+type delayedTransferServer struct {
+	schedulerhandover.UnimplementedHandoverServer
+	transferDelay time.Duration
+}
+
+func (s *delayedTransferServer) TakeOver(stream schedulerhandover.Handover_TakeOverServer) error {
+	if _, err := stream.Recv(); err != nil {
+		return err
+	}
+	if err := stream.Send(&schedulerhandover.HandoverLeaderToClient{
+		Message: &schedulerhandover.HandoverLeaderToClient_SnapshotChunk_{
+			SnapshotChunk: &schedulerhandover.HandoverLeaderToClient_SnapshotChunk{IsLast: true},
+		},
+	}); err != nil {
+		return err
+	}
+	ack, err := stream.Recv()
+	if err != nil {
+		return err
+	}
+	if !ack.GetRestoredAck().GetSuccess() {
+		return status.Error(codes.Aborted, "candidate failed to restore")
+	}
+	time.Sleep(s.transferDelay)
+	if err := stream.Send(&schedulerhandover.HandoverLeaderToClient{
+		Message: &schedulerhandover.HandoverLeaderToClient_LeadershipTransferred_{
+			LeadershipTransferred: &schedulerhandover.HandoverLeaderToClient_LeadershipTransferred{Epoch: 8},
+		},
+	}); err != nil {
+		return err
+	}
+	commit, err := stream.Recv()
+	if err != nil {
+		return err
+	}
+	if !commit.GetCommit().GetCommitted() {
+		return status.Error(codes.Aborted, "candidate did not activate")
+	}
+	return nil
+}
+
+// TestExecuteTakeOverBudgetExceedsSinglePeerTimeout verifies that the
+// candidate's overall deadline covers more than a single peerTimeout. The
+// leader grants two separate peerTimeout windows plus the CAS window; a
+// candidate bounded by only one peerTimeout expires while the leader still
+// considers the handover healthy. Here the leadership transfer message
+// arrives after several peerTimeouts, yet well inside the candidate's
+// 2*peerTimeout+CAS deadline, so the candidate must wait and succeed.
+func TestExecuteTakeOverBudgetExceedsSinglePeerTimeout(t *testing.T) {
+	peerTimeout := 100 * time.Millisecond
+	leader := &delayedTransferServer{transferDelay: 6 * peerTimeout}
+	conn := testGRPCConnection(t, func(server *grpc.Server) {
+		schedulerhandover.RegisterHandoverServer(server, leader)
+	})
+	gate := scheduler.NewLeaderGate(newHandoverTestQueue(), nil, scheduler.GateRoleFollower, handoverTestEndpoints("old"))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err := scheduler.ExecuteTakeOver(ctx, gate, func(string) (grpc.ClientConnInterface, error) { return conn, nil }, nil, handoverTestEndpoints("new"), handoverTestEndpoints("old"), 7, peerTimeout)
+	require.NoError(t, err)
+	require.Equal(t, scheduler.GateRoleLeader, gate.Role())
+}
+
+// TestExecuteTakeOverSucceedsWithSlowCAS is the end-to-end reproduction of the
+// budget mismatch: the real HandoverServer on the leader drives a
+// TransferLeadership CAS that takes far longer than a single peerTimeout, but
+// stays inside the leader's CAS window and the candidate's overall deadline.
+// The candidate must not give up while the leader still considers the
+// handover in progress; the old leader must retire onto a living successor.
+//
+// The fake coordinator's GetLeadership reflects the actual CAS state, so a
+// candidate whose budget expired during the in-flight CAS (the bug) would
+// resolve to the still-current old leader and fail with Unavailable.
+func TestExecuteTakeOverSucceedsWithSlowCAS(t *testing.T) {
+	peerTimeout := 100 * time.Millisecond
+	oldEndpoints, newEndpoints := handoverTestEndpoints("old"), handoverTestEndpoints("new")
+	oldGate := scheduler.NewLeaderGate(newHandoverTestQueue(), nil, scheduler.GateRoleLeader, oldEndpoints)
+	restoreHandoverTestOperation(t, oldGate.BuildQueue())
+
+	// A CAS lasting an order of magnitude longer than peerTimeout, but well
+	// inside the leader's CAS window (10s) and the candidate's deadline.
+	casDelay := 1500 * time.Millisecond
+	var casStarted, casCommitted atomic.Bool
+	coord := &transferCoordinatorClient{
+		transfer: func(context.Context, *coordinator.TransferLeadershipRequest) (*coordinator.TransferLeadershipResponse, error) {
+			casStarted.Store(true)
+			time.Sleep(casDelay)
+			casCommitted.Store(true)
+			return &coordinator.TransferLeadershipResponse{NewEpoch: 8}, nil
+		},
+		get: func(context.Context) (*coordinator.WatchResponse, error) {
+			// Until the CAS commits, the lease still names the old leader.
+			if casCommitted.Load() {
+				return &coordinator.WatchResponse{Role: coordinator.Role_FOLLOWER, Leader: newEndpoints, LeaseEpoch: 8}, nil
+			}
+			return &coordinator.WatchResponse{Role: coordinator.Role_LEADER, Leader: oldEndpoints, LeaseEpoch: 7}, nil
+		},
+	}
+	conn := testGRPCConnection(t, func(server *grpc.Server) {
+		schedulerhandover.RegisterHandoverServer(server, scheduler.NewHandoverServer(oldGate, coord, peerTimeout))
+	})
+
+	newGate := scheduler.NewLeaderGate(newHandoverTestQueue(), nil, scheduler.GateRoleFollower, oldEndpoints)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err := scheduler.ExecuteTakeOver(ctx, newGate, func(string) (grpc.ClientConnInterface, error) { return conn, nil }, coord, newEndpoints, oldEndpoints, 7, peerTimeout)
+	require.NoError(t, err)
+	require.True(t, casStarted.Load(), "leader must have attempted the TransferLeadership CAS")
+	require.Equal(t, scheduler.GateRoleLeader, newGate.Role(), "candidate must activate the restored queue")
+	require.Equal(t, scheduler.GateRoleRetired, oldGate.Role(), "old leader must retire onto the living candidate")
 }
