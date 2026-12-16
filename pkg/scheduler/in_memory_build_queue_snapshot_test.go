@@ -1057,6 +1057,111 @@ func TestInMemoryBuildQueueRestoreRejectsMalformedSnapshots(t *testing.T) {
 	}
 }
 
+// TestInMemoryBuildQueueRestoreSameDigestAcrossPlatforms verifies that
+// restoring a snapshot containing two cacheable in-flight tasks for the
+// same action digest on different platforms succeeds. The live queue
+// keys in-flight deduplication by {actionDigest, platform} (commit
+// cacc52a), so such a snapshot is legal. The snapshot validator must key
+// its uniqueness check by the same tuple, matching RestoreState.
+func TestInMemoryBuildQueueRestoreSameDigestAcrossPlatforms(t *testing.T) {
+	linuxPlatform := &remoteexecution.Platform{
+		Properties: []*remoteexecution.Platform_Property{
+			{Name: "os", Value: "linux"},
+		},
+	}
+	windowsPlatform := &remoteexecution.Platform{
+		Properties: []*remoteexecution.Platform_Property{
+			{Name: "os", Value: "windows"},
+		},
+	}
+
+	for _, tc := range []struct {
+		name          string
+		stage1        remoteexecution.ExecutionStage_Value
+		stage2        remoteexecution.ExecutionStage_Value
+		doNotCacheTwo bool
+	}{
+		{name: "QueuedQueued", stage1: remoteexecution.ExecutionStage_QUEUED, stage2: remoteexecution.ExecutionStage_QUEUED},
+		{name: "ExecutingExecuting", stage1: remoteexecution.ExecutionStage_EXECUTING, stage2: remoteexecution.ExecutionStage_EXECUTING},
+		{name: "QueuedExecuting", stage1: remoteexecution.ExecutionStage_QUEUED, stage2: remoteexecution.ExecutionStage_EXECUTING},
+		{name: "QueuedQueuedDoNotCacheSecond", stage1: remoteexecution.ExecutionStage_QUEUED, stage2: remoteexecution.ExecutionStage_QUEUED, doNotCacheTwo: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Unix(1000, 0)
+			bq := newBuildQueueForRestoreTest(t, &now, []uint32{0})
+
+			task1 := snapshotTaskForRestoreTest(tc.stage1)
+			task1.Operations[0].Name = "op-linux"
+			task2 := snapshotTaskForRestoreTest(tc.stage2)
+			task2.Operations[0].Name = "op-windows"
+			if tc.doNotCacheTwo {
+				task2.DesiredState.Action.DoNotCache = true
+			}
+
+			snapshot := &schedulerstate.Snapshot{PlatformQueues: []*schedulerstate.PlatformQueueSnapshot{{
+				InstanceNamePrefix: "main", Platform: linuxPlatform,
+				SizeClassQueues: []*schedulerstate.SizeClassQueueSnapshot{{SizeClass: 0, Tasks: []*schedulerstate.TaskSnapshot{task1}}},
+			}, {
+				InstanceNamePrefix: "main", Platform: windowsPlatform,
+				SizeClassQueues: []*schedulerstate.SizeClassQueueSnapshot{{SizeClass: 0, Tasks: []*schedulerstate.TaskSnapshot{task2}}},
+			}}}
+
+			require.NoError(t, bq.RestoreState(snapshot))
+
+			// Both operations must be accessible by name.
+			for _, opName := range []string{"op-linux", "op-windows"} {
+				op, err := bq.GetOperation(context.Background(), &buildqueuestate.GetOperationRequest{OperationName: opName})
+				require.NoError(t, err)
+				require.NotNil(t, op.Operation)
+			}
+
+			// Round-trip: Snapshot the restored queue and restore onto a
+			// fresh queue to mimic a second handover. The snapshot may also
+			// contain the predeclared queue (with no tasks); only count
+			// platform queues that actually carry our tasks.
+			roundTrip, err := bq.Snapshot()
+			require.NoError(t, err)
+			platformsWithTask := 0
+			for _, pq := range roundTrip.PlatformQueues {
+				hasTask := false
+				for _, scq := range pq.SizeClassQueues {
+					if len(scq.Tasks) > 0 {
+						hasTask = true
+						break
+					}
+				}
+				if hasTask {
+					platformsWithTask++
+				}
+			}
+			require.Equal(t, 2, platformsWithTask)
+
+			bq2 := newBuildQueueForRestoreTest(t, &now, []uint32{0})
+			require.NoError(t, bq2.RestoreState(roundTrip))
+
+			// Both operations must survive the round-trip.
+			for _, opName := range []string{"op-linux", "op-windows"} {
+				op, err := bq2.GetOperation(context.Background(), &buildqueuestate.GetOperationRequest{OperationName: opName})
+				require.NoError(t, err)
+				require.NotNil(t, op.Operation)
+			}
+		})
+	}
+}
+
+// TestInMemoryBuildQueueRestoreRejectsDuplicateInFlightDigestOnSamePlatform
+// verifies that the validator still rejects two cacheable in-flight tasks
+// with the same action digest on the SAME platform, which is a genuine
+// conflict: RestoreState would silently overwrite the first map entry.
+func TestInMemoryBuildQueueRestoreRejectsDuplicateInFlightDigestOnSamePlatform(t *testing.T) {
+	now := time.Unix(1000, 0)
+	bq := newBuildQueueForRestoreTest(t, &now, []uint32{0})
+	first := snapshotTaskForRestoreTest(remoteexecution.ExecutionStage_QUEUED)
+	second := snapshotTaskForRestoreTest(remoteexecution.ExecutionStage_QUEUED)
+	second.Operations[0].Name = "op-2"
+	require.Equal(t, codes.FailedPrecondition, status.Code(bq.RestoreState(snapshotForRestoreTest(0, first, second))))
+}
+
 func workerMetricsForRestoreTest(t *testing.T, instanceName string, sizeClass uint32) (created, terminating, removed float64) {
 	t.Helper()
 	families, err := prometheus.DefaultGatherer.Gather()
