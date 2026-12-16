@@ -183,6 +183,25 @@ var (
 		},
 		[]string{"instance_name_prefix", "platform", "size_class"},
 	)
+
+	inMemoryBuildQueueMetrics = inMemoryBuildQueueMetricsCollector{
+		metrics: []inMemoryBuildQueueMetricVec{
+			inMemoryBuildQueueInFlightDeduplicationsTotal,
+			inMemoryBuildQueueInvocationsCreatedTotal,
+			inMemoryBuildQueueInvocationsActivatedTotal,
+			inMemoryBuildQueueInvocationsDeactivatedTotal,
+			inMemoryBuildQueueInvocationsRemovedTotal,
+			inMemoryBuildQueueTasksScheduledTotal,
+			inMemoryBuildQueueTasksQueuedDurationSeconds,
+			inMemoryBuildQueueTasksExecutingDurationSeconds,
+			inMemoryBuildQueueTasksExecutingRetries,
+			inMemoryBuildQueueTasksCompletedDurationSeconds,
+			inMemoryBuildQueueWorkersCreatedTotal,
+			inMemoryBuildQueueWorkersTerminatingTotal,
+			inMemoryBuildQueueWorkersRemovedTotal,
+			inMemoryBuildQueueWorkerInvocationStickinessRetained,
+		},
+	}
 )
 
 // InMemoryBuildQueueConfiguration contains all the tunable settings of
@@ -345,24 +364,7 @@ var inMemoryBuildQueueCapabilitiesProvider = capabilities.NewStaticProvider(&rem
 // execution requests. All of these are created by sending it RPCs.
 func NewInMemoryBuildQueue(actionReader reader.Reader[*remoteexecution.Action], clock clock.Clock, uuidGenerator util.UUIDGenerator, configuration *InMemoryBuildQueueConfiguration, actionRouter routing.ActionRouter, executeAuthorizer, modifyDrainsAuthorizer, killOperationsAuthorizer, synchronizeAuthorizer auth.Authorizer) *InMemoryBuildQueue {
 	inMemoryBuildQueuePrometheusMetrics.Do(func() {
-		prometheus.MustRegister(inMemoryBuildQueueInFlightDeduplicationsTotal)
-
-		prometheus.MustRegister(inMemoryBuildQueueInvocationsCreatedTotal)
-		prometheus.MustRegister(inMemoryBuildQueueInvocationsActivatedTotal)
-		prometheus.MustRegister(inMemoryBuildQueueInvocationsDeactivatedTotal)
-		prometheus.MustRegister(inMemoryBuildQueueInvocationsRemovedTotal)
-
-		prometheus.MustRegister(inMemoryBuildQueueTasksScheduledTotal)
-		prometheus.MustRegister(inMemoryBuildQueueTasksQueuedDurationSeconds)
-		prometheus.MustRegister(inMemoryBuildQueueTasksExecutingDurationSeconds)
-		prometheus.MustRegister(inMemoryBuildQueueTasksExecutingRetries)
-		prometheus.MustRegister(inMemoryBuildQueueTasksCompletedDurationSeconds)
-
-		prometheus.MustRegister(inMemoryBuildQueueWorkersCreatedTotal)
-		prometheus.MustRegister(inMemoryBuildQueueWorkersTerminatingTotal)
-		prometheus.MustRegister(inMemoryBuildQueueWorkersRemovedTotal)
-
-		prometheus.MustRegister(inMemoryBuildQueueWorkerInvocationStickinessRetained)
+		prometheus.MustRegister(&inMemoryBuildQueueMetrics)
 	})
 
 	return &InMemoryBuildQueue{
@@ -1712,13 +1714,20 @@ func (pq *platformQueue) getSizeClassQueueLabels(sizeClass uint32) (string, stri
 		strconv.FormatUint(uint64(sizeClass), 10)
 }
 
-func (pq *platformQueue) addSizeClassQueue(bq *InMemoryBuildQueue, sizeClass uint32, mayBeRemoved bool) *sizeClassQueue {
+// getSizeClassQueuePrometheusLabels returns the same labels as
+// getSizeClassQueueLabels, in the form of a map.
+func (pq *platformQueue) getSizeClassQueuePrometheusLabels(sizeClass uint32) prometheus.Labels {
 	instanceNamePrefix, platformStr, sizeClassStr := pq.getSizeClassQueueLabels(sizeClass)
-	platformLabels := map[string]string{
+	return prometheus.Labels{
 		"instance_name_prefix": instanceNamePrefix,
 		"platform":             platformStr,
 		"size_class":           sizeClassStr,
 	}
+}
+
+func (pq *platformQueue) addSizeClassQueue(bq *InMemoryBuildQueue, sizeClass uint32, mayBeRemoved bool) *sizeClassQueue {
+	instanceNamePrefix, platformStr, sizeClassStr := pq.getSizeClassQueueLabels(sizeClass)
+	platformLabels := pq.getSizeClassQueuePrometheusLabels(sizeClass)
 	tasksScheduledTotal := inMemoryBuildQueueTasksScheduledTotal.MustCurryWith(platformLabels)
 	scq := &sizeClassQueue{
 		platformQueue: pq,
