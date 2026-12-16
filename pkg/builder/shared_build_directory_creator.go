@@ -3,6 +3,7 @@ package builder
 import (
 	"context"
 	"log"
+	"os"
 	"strconv"
 	"sync/atomic"
 
@@ -79,9 +80,9 @@ func (dc *sharedBuildDirectoryCreator) GetBuildDirectory(ctx context.Context, ac
 	// Create the subdirectory.
 	childDirectoryName := path.MustNewComponent(name)
 	childDirectoryPath := parentDirectoryPath.Append(childDirectoryName)
-	if err := parentDirectory.Mkdir(childDirectoryName, 0o777); err != nil {
+	if err := createBuildSubdirectory(parentDirectory, childDirectoryName, childDirectoryPath); err != nil {
 		parentDirectory.Close()
-		return nil, nil, util.StatusWrapfWithCode(err, codes.Internal, "Failed to create build directory %#v", childDirectoryPath.GetUNIXString())
+		return nil, nil, err
 	}
 	childDirectory, err := parentDirectory.EnterBuildDirectory(childDirectoryName)
 	if err != nil {
@@ -118,4 +119,27 @@ func (d *sharedBuildDirectory) Close() error {
 		return util.StatusWrapfWithCode(err2, codes.Internal, "Failed to remove build directory %#v", d.childDirectoryPath)
 	}
 	return err3
+}
+
+// createBuildSubdirectory creates a build subdirectory inside the parent
+// build directory. If creation fails because a stale subdirectory was left
+// behind by a previous execution whose Close() failed to remove it, the
+// leftover is removed and creation is retried once. This keeps recovery
+// from a transient removal failure (e.g. EIO or an immutable file left by
+// the action) from depending solely on the build-directory cleaner, which
+// may be starved for as long as a persistent worker session holds the
+// cleaner's IdleInvoker.
+func createBuildSubdirectory(parentDirectory BuildDirectory, name path.Component, directoryPath *path.Trace) error {
+	if err := parentDirectory.Mkdir(name, 0o777); err != nil {
+		if !os.IsExist(err) {
+			return util.StatusWrapfWithCode(err, codes.Internal, "Failed to create build directory %#v", directoryPath.GetUNIXString())
+		}
+		if err := parentDirectory.RemoveAll(name); err != nil {
+			return util.StatusWrapfWithCode(err, codes.Internal, "Failed to remove stale build directory %#v", directoryPath.GetUNIXString())
+		}
+		if err := parentDirectory.Mkdir(name, 0o777); err != nil {
+			return util.StatusWrapfWithCode(err, codes.Internal, "Failed to create build directory %#v", directoryPath.GetUNIXString())
+		}
+	}
+	return nil
 }
