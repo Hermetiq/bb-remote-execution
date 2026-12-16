@@ -509,7 +509,7 @@ func (fs *FileSystem) resolveDirectory(ctx context.Context, name string) (direct
 func (FileSystem) openOrCreateDir(ctx context.Context, parent virtual.Directory, leafName path.Component, disposition uint32, attributes *virtual.Attributes) (virtual.DirectoryChild, error) {
 	switch disposition {
 	case windows.FILE_OPEN, windows.FILE_OPEN_IF:
-		// Ty and open an existing directory
+		// Try and open an existing directory.
 		child, status := parent.VirtualLookup(ctx, leafName, AttributesMaskForWinFSPAttr, attributes)
 		if status == virtual.StatusOK {
 			if directory, _ := child.GetPair(); directory == nil {
@@ -525,10 +525,15 @@ func (FileSystem) openOrCreateDir(ctx context.Context, parent virtual.Directory,
 			}
 			return child, nil
 		}
-		// Fallthrough to creation.
+		if disposition == windows.FILE_OPEN {
+			// FILE_OPEN must never create: propagate the lookup failure
+			// (e.g. STATUS_OBJECT_NAME_NOT_FOUND) instead of creating.
+			return virtual.DirectoryChild{}, toNTStatus(status)
+		}
+		// FILE_OPEN_IF: fall through to creation.
 
 	case windows.FILE_CREATE:
-		// Fallthrough to creation.
+		// Fall through to creation.
 
 	default:
 		return virtual.DirectoryChild{}, windows.STATUS_INVALID_PARAMETER

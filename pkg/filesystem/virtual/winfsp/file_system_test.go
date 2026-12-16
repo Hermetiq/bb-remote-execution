@@ -1670,6 +1670,105 @@ func TestWinFSPFileSystemDirectoryCreation(t *testing.T) {
 		require.Error(t, err)
 		require.Zero(t, handle)
 	})
+
+	t.Run("OpenDirectoryDoesNotExist", func(t *testing.T) {
+		// Opening a non-existent directory with FILE_OPEN (which must
+		// never create) must fail with STATUS_OBJECT_NAME_NOT_FOUND and
+		// must not call VirtualMkdir. The absence of a VirtualMkdir
+		// expectation makes gomock fail if creation is attempted.
+		rootDirectory.EXPECT().VirtualLookup(
+			gomock.Any(),
+			path.MustNewComponent("missingdir"),
+			winfsp.AttributesMaskForWinFSPAttr,
+			gomock.Any(),
+		).Return(virtual.DirectoryChild{}, virtual.StatusErrNoEnt)
+
+		var info ffi.FSP_FSCTL_FILE_INFO
+		handle, err := fs.Create(
+			ref,
+			"\\missingdir",
+			dispositionToOptions(windows.FILE_OPEN)|windows.FILE_DIRECTORY_FILE,
+			windows.FILE_LIST_DIRECTORY,
+			0,
+			nil,
+			0,
+			&info,
+		)
+
+		require.Error(t, err)
+		require.Zero(t, handle)
+		require.Equal(t, windows.STATUS_OBJECT_NAME_NOT_FOUND, err)
+	})
+
+	t.Run("OpenIfDirectoryDoesNotExistCreates", func(t *testing.T) {
+		// FILE_OPEN_IF on a missing directory has create-or-open
+		// semantics: the failed lookup must fall through to creation.
+		rootDirectory.EXPECT().VirtualLookup(
+			gomock.Any(),
+			path.MustNewComponent("newdir_if"),
+			winfsp.AttributesMaskForWinFSPAttr,
+			gomock.Any(),
+		).Return(virtual.DirectoryChild{}, virtual.StatusErrNoEnt)
+		rootDirectory.EXPECT().VirtualMkdir(
+			gomock.Any(),
+			path.MustNewComponent("newdir_if"),
+			&virtual.Attributes{},
+			winfsp.AttributesMaskForWinFSPAttr,
+			gomock.Any(),
+		).DoAndReturn(func(ctx context.Context, name path.Component, createAttributes *virtual.Attributes, requested virtual.AttributesMask, out *virtual.Attributes) (virtual.Directory, virtual.ChangeInfo, virtual.Status) {
+			out.SetFileType(filesystem.FileTypeDirectory)
+			out.SetInodeNumber(901)
+			out.SetPermissions(virtual.PermissionsExecute | virtual.PermissionsRead | virtual.PermissionsWrite)
+			out.SetLinkCount(2)
+			out.SetLastDataModificationTime(time.Unix(4000, 0))
+			return newDirectory, virtual.ChangeInfo{}, virtual.StatusOK
+		})
+
+		var info ffi.FSP_FSCTL_FILE_INFO
+		handle, err := fs.Create(
+			ref,
+			"\\newdir_if",
+			dispositionToOptions(windows.FILE_OPEN_IF)|windows.FILE_DIRECTORY_FILE,
+			windows.FILE_LIST_DIRECTORY,
+			0,
+			nil,
+			0,
+			&info,
+		)
+
+		require.NoError(t, err)
+		require.NotZero(t, handle)
+		require.Equal(t, uint32(windows.FILE_ATTRIBUTE_DIRECTORY), info.FileAttributes)
+		require.Equal(t, uint64(901), info.IndexNumber)
+	})
+
+	t.Run("OpenDirectoryStaleLookupPropagated", func(t *testing.T) {
+		// A non-OK, non-NoEnt lookup status (e.g. StatusErrStale)
+		// under FILE_OPEN must be propagated as its mapped NTSTATUS
+		// rather than triggering a spurious creation.
+		rootDirectory.EXPECT().VirtualLookup(
+			gomock.Any(),
+			path.MustNewComponent("staledir"),
+			winfsp.AttributesMaskForWinFSPAttr,
+			gomock.Any(),
+		).Return(virtual.DirectoryChild{}, virtual.StatusErrStale)
+
+		var info ffi.FSP_FSCTL_FILE_INFO
+		handle, err := fs.Create(
+			ref,
+			"\\staledir",
+			dispositionToOptions(windows.FILE_OPEN)|windows.FILE_DIRECTORY_FILE,
+			windows.FILE_LIST_DIRECTORY,
+			0,
+			nil,
+			0,
+			&info,
+		)
+
+		require.Error(t, err)
+		require.Zero(t, handle)
+		require.Equal(t, windows.STATUS_OBJECT_NAME_NOT_FOUND, err)
+	})
 }
 
 func TestWinFSPFileSystemDirectoryRemoval(t *testing.T) {
