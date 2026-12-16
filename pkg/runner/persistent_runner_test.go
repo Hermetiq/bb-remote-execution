@@ -383,6 +383,49 @@ func TestPersistentRunnerExitedWhileIdle(t *testing.T) {
 	require.Equal(t, codes.NotFound, status.Code(err))
 }
 
+// TestPersistentRunnerExitedBeforeSend exercises the NOT_FOUND contract for
+// the race window that TestPersistentRunnerExitedWhileIdle deliberately
+// skips: the worker has already exited (or closed its stdin) at the OS
+// level, but has not yet been reaped, so Done()-based pre-checks still pass.
+// A "close-stdin" worker keeps the process alive (Done() stays open) while
+// making every write to its stdin fail with zero bytes (EPIPE). Per the
+// persistent_runner.proto contract, the must-not-have-been-sent case is
+// reported as NOT_FOUND so bb_worker recreates the session and resends.
+func TestPersistentRunnerExitedBeforeSend(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	server, directoryPath := newPersistentRunner(t, ctx, runner.NewPlainCommandCreator(&syscall.SysProcAttr{}))
+	stderrPath := "close-stdin.stderr"
+	created, err := server.CreateSession(ctx, &runner_pb.CreateSessionRequest{
+		Arguments:         []string{fakeWorkerExecutable(t), "--mode=close-stdin"},
+		ProcessStderrPath: stderrPath,
+	})
+	require.NoError(t, err)
+	sessionID := created.SessionId
+
+	// Wait for the worker to have closed its stdin before dispatching,
+	// so the request provably reaches nothing: the process is still alive
+	// (Done() open), but the first write fails with zero bytes.
+	require.Eventually(t, func() bool {
+		info, err := os.Stat(filepath.Join(directoryPath, stderrPath))
+		return err == nil && info.Size() > 0
+	}, 5*time.Second, time.Millisecond)
+
+	// The bug mapped this to UNAVAILABLE ("Persistent worker exchange
+	// failed"); the contract requires NOT_FOUND.
+	_, err = server.ExecuteInPersistentWorker(ctx, &runner_pb.ExecuteInPersistentWorkerRequest{
+		SessionId: sessionID, SerializedWorkRequest: []byte{0xff, 0x00, 0x80},
+	})
+	require.Equal(t, codes.NotFound, status.Code(err))
+
+	// The session is torn down; subsequent dispatches keep reporting
+	// NOT_FOUND rather than a transient status.
+	require.Eventually(t, func() bool {
+		_, err = server.ExecuteInPersistentWorker(ctx, &runner_pb.ExecuteInPersistentWorkerRequest{SessionId: sessionID})
+		return status.Code(err) == codes.NotFound
+	}, 5*time.Second, time.Millisecond)
+}
+
 func TestPersistentRunnerLease(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

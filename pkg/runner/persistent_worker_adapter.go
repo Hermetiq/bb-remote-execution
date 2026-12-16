@@ -27,25 +27,31 @@ func NewPersistentWorkerAdapter(stdin io.Writer, stdout io.Reader, maximumRespon
 }
 
 // WriteRequest writes a request payload preceded by its varint-encoded
-// length. The payload is forwarded without decoding it.
-func (protocol *PersistentWorkerAdapter) WriteRequest(request []byte) error {
+// length. The payload is forwarded without decoding it. The returned count
+// is the total number of bytes written, which is non-zero once any byte of
+// the request has been handed to the worker. Callers use it to tell apart
+// exchanges that provably reached the worker (non-zero) from ones that did
+// not (zero), so they can decide whether resending is safe.
+func (protocol *PersistentWorkerAdapter) WriteRequest(request []byte) (int, error) {
 	var header [binary.MaxVarintLen64]byte
 	headerSize := binary.PutUvarint(header[:], uint64(len(request)))
 	written, err := protocol.stdin.Write(header[:headerSize])
+	totalWritten := written
 	if err != nil {
-		return err
+		return totalWritten, err
 	}
 	if written != headerSize {
-		return io.ErrShortWrite
+		return totalWritten, io.ErrShortWrite
 	}
 	if len(request) == 0 {
-		return nil
+		return totalWritten, nil
 	}
 	written, err = protocol.stdin.Write(request)
+	totalWritten += written
 	if err == nil && written != len(request) {
-		return io.ErrShortWrite
+		return totalWritten, io.ErrShortWrite
 	}
-	return err
+	return totalWritten, err
 }
 
 // ReadResponse reads a length-prefixed response and returns its payload

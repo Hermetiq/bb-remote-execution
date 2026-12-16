@@ -389,6 +389,11 @@ func (server *PersistentRunner) ExecuteInPersistentWorker(ctx context.Context, r
 			session.logExit()
 		default:
 		}
+		if errors.Is(err, ErrWorkerExitedBeforeRequest) {
+			// The worker exited right before sending the request, and
+			// hadn't been reaped when checking for this above.
+			return nil, status.Error(codes.NotFound, "Persistent worker process has already exited")
+		}
 		return nil, util.StatusWrapWithCode(err, codes.Unavailable, "Persistent worker exchange failed")
 	}
 	executeResponse := &runner_pb.ExecuteInPersistentWorkerResponse{SerializedWorkResponse: response}

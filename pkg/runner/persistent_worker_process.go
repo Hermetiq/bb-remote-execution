@@ -22,6 +22,12 @@ type PersistentWorkerProcess struct {
 	done          chan struct{}
 }
 
+// ErrWorkerExitedBeforeRequest is returned by Execute when no part of the
+// request was sent to the worker, because it had already exited or closed
+// its standard input. It is only returned once the worker has been reaped,
+// so that the caller can send the same request to a new worker.
+var ErrWorkerExitedBeforeRequest = errors.New("persistent worker exited before the request was sent")
+
 // StartPersistentWorkerProcess starts a long-lived worker using a
 // preconfigured command. It takes ownership of the command and its
 // stdin/stdout pipes, including waiting for process termination. The
@@ -79,9 +85,9 @@ func (process *PersistentWorkerProcess) Execute(ctx context.Context, request []b
 	select {
 	case <-process.done:
 		if process.waitError != nil {
-			return nil, fmt.Errorf("persistent worker exited: %w", process.waitError)
+			return nil, fmt.Errorf("%w: %w", ErrWorkerExitedBeforeRequest, process.waitError)
 		}
-		return nil, errors.New("persistent worker has exited")
+		return nil, ErrWorkerExitedBeforeRequest
 	default:
 	}
 
@@ -91,7 +97,7 @@ func (process *PersistentWorkerProcess) Execute(ctx context.Context, request []b
 		close(cancellationDone)
 	})
 	var response []byte
-	err := process.adapter.WriteRequest(request)
+	written, err := process.adapter.WriteRequest(request)
 	if err == nil {
 		response, err = process.adapter.ReadResponse()
 	}
@@ -102,6 +108,11 @@ func (process *PersistentWorkerProcess) Execute(ctx context.Context, request []b
 	if err != nil {
 		if closeError := process.Close(); closeError != nil {
 			return nil, errors.Join(err, closeError)
+		}
+		if written == 0 {
+			// Now that the worker is known to have stopped, the
+			// caller may send the same request to a new one.
+			err = errors.Join(ErrWorkerExitedBeforeRequest, err)
 		}
 		return nil, errors.Join(err, process.Wait())
 	}

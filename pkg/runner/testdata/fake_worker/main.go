@@ -36,7 +36,7 @@ func main() {
 func run(mode string) error {
 	workerID := uuid.NewString()
 	switch mode {
-	case "echo", "burn-cpu", "proto", "wait", "exit", "exit-259", "truncated", "invalid-length", "oversized":
+	case "echo", "burn-cpu", "proto", "wait", "exit", "exit-259", "truncated", "invalid-length", "oversized", "close-stdin":
 	case "exit-idle":
 		return nil
 	case "exit-startup":
@@ -44,6 +44,21 @@ func run(mode string) error {
 		os.Exit(23)
 	default:
 		return fmt.Errorf("unknown fake worker mode %q", mode)
+	}
+	if mode == "close-stdin" {
+		// Close the read end of the protocol pipe before reading any
+		// request, signal that this has happened through stderr, then
+		// idle forever. The runner's next write to the worker fails with
+		// zero bytes (EPIPE on a pipe whose read end is closed), which
+		// deterministically exercises the "worker exited before the
+		// request was sent" code path that the NOT_FOUND-recovery
+		// contract relies on.
+		if err := os.Stdin.Close(); err != nil {
+			return err
+		}
+		fmt.Fprintln(os.Stderr, "stdin closed")
+		time.Sleep(time.Hour)
+		return nil
 	}
 	stdin := bufio.NewReader(os.Stdin)
 	for requestIndex := 1; ; requestIndex++ {
