@@ -75,8 +75,10 @@ github.com/bazelbuild/rules_go v0.65.0/go.mod h1:xfi7fis5FXCWYcI1W3egOzRBoz+Yi5A
 github.com/benbjohnson/clock v1.1.0/go.mod h1:J11/hYXuz8f4ySSvYwY0FKfm+ezbsZBKZxNJlLklBHA=
 github.com/beorn7/perks v1.0.1 h1:VlbKKnNfV8bJzeqoa4cOKqO6bYr3WgKZxO8Z16+hsOM=
 github.com/beorn7/perks v1.0.1/go.mod h1:G2ZrVWU2WbWT9wwq4/hrbKbnv/1ERSJQ0ibhJ6rlkpw=
-github.com/buildbarn/bb-storage v0.0.0-20261120194511-c307abb24d87 h1:FVrhWXlkMnwNe1Hc5YOG8gtOeN2oUFSN6vdck3B9ncw=
-github.com/buildbarn/bb-storage v0.0.0-20261120194511-c307abb24d87/go.mod h1:WHHX9MjmIfI2WF8PXS08p8st7xldJxUqoJSQkKxN0AI=
+github.com/bored-engineer/go-launchd v0.0.0-20241220214420-b514778f4f80 h1:O7c0CDkfGaIa7eNktOIBoPpuaq0zazOqB3iTghXIySw=
+github.com/bored-engineer/go-launchd v0.0.0-20241220214420-b514778f4f80/go.mod h1:fuBezjGxBjQFkJeCIN1eTo9c27q2WxjHK7tRlfBkyQk=
+github.com/buildbarn/bb-storage v0.0.0-20261126111718-c372524a001a h1:m45V5oeF93sxjcF8bnCczjlVKG0/uw1s6Fma45vOTps=
+github.com/buildbarn/bb-storage v0.0.0-20261126111718-c372524a001a/go.mod h1:LdQb4vvLrd3nAyd2dM+1SQegHiMp8Ci0T9COelDtAFI=
 github.com/buildbarn/go-cdc v0.0.11 h1:NzillzWgzFhQ429CC/GkgzM5hrLEykIHJA6bpLy1p/s=
 github.com/buildbarn/go-cdc v0.0.11/go.mod h1:vImAFzKmVqxoy9mKuh7wrD3bl3s2VDL5+0Ma6sLxRWA=
 github.com/buildbarn/go-sha256tree v0.0.0-20250310211320-0f70f20e855b h1:IKUxixGBm9UxobU7c248z0BF0ojG19uoSLz8MFZM/KA=
