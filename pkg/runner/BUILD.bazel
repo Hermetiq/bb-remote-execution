@@ -108,6 +108,7 @@ go_test(
         "persistent_runner_decorators_test.go",
         "persistent_runner_test.go",
         "persistent_worker_adapter_test.go",
+        "persistent_worker_process_sentinel_test.go",
         "persistent_worker_process_test.go",
         "string_template_test.go",
         "temporary_directory_symlinking_runner_test.go",

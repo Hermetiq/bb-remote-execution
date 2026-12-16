@@ -22,6 +22,23 @@ type PersistentWorkerProcess struct {
 	done          chan struct{}
 }
 
+// ErrWorkerExitedBeforeRequest is returned by Execute when the worker had
+// already exited before any byte of the request was written to it. Because
+// nothing reached the worker, the caller may start a new session and resend
+// the same request. ExecuteInPersistentWorker maps it to codes.NotFound so
+// that bb_worker takes its session-recreation-and-resend path.
+//
+// It is surfaced in two situations:
+//   - the worker's reaping goroutine completed before Execute ran, so its
+//     own pre-write Done() check observes the exit; and
+//   - the race window between OS-level process death and reaping, where
+//     Done() is still open when Execute starts, but the very first write
+//     to the worker's stdin fails with zero bytes (the read end was closed
+//     by the exiting process, or the write end was closed by the reaper).
+//     The cancellation AfterFunc has not fired, so such a close can only
+//     be the reaper's, meaning the process had already exited.
+var ErrWorkerExitedBeforeRequest = errors.New("persistent worker exited before the request was sent")
+
 // StartPersistentWorkerProcess starts a long-lived worker using a
 // preconfigured command. It takes ownership of the command and its
 // stdin/stdout pipes, including waiting for process termination. The
@@ -78,10 +95,13 @@ func (process *PersistentWorkerProcess) Execute(ctx context.Context, request []b
 	}
 	select {
 	case <-process.done:
+		// The worker was already reaped before the request was written.
+		// Nothing has been sent, so surface the sentinel so the caller
+		// may recreate the session and resend.
 		if process.waitError != nil {
-			return nil, fmt.Errorf("persistent worker exited: %w", process.waitError)
+			return nil, fmt.Errorf("%w: %w", ErrWorkerExitedBeforeRequest, process.waitError)
 		}
-		return nil, errors.New("persistent worker has exited")
+		return nil, ErrWorkerExitedBeforeRequest
 	default:
 	}
 
@@ -91,7 +111,7 @@ func (process *PersistentWorkerProcess) Execute(ctx context.Context, request []b
 		close(cancellationDone)
 	})
 	var response []byte
-	err := process.adapter.WriteRequest(request)
+	written, err := process.adapter.WriteRequest(request)
 	if err == nil {
 		response, err = process.adapter.ReadResponse()
 	}
@@ -100,6 +120,19 @@ func (process *PersistentWorkerProcess) Execute(ctx context.Context, request []b
 		return nil, errors.Join(ctx.Err(), process.Close())
 	}
 	if err != nil {
+		if written == 0 {
+			// Nothing reached the worker. The cancellation AfterFunc did
+			// not fire, so the only thing that can close the worker's
+			// pipes ahead of the write is the reaping goroutine, which
+			// does so after observing the process exit. The worker had
+			// therefore already exited before any byte was sent, and the
+			// contract permits the caller to resend against a new
+			// session. Close (a no-op if already reaped) joins the exit
+			// status to the sentinel so callers that inspect it (e.g.
+			// exec.ExitError) keep working, while ExecuteInPersistentWorker
+			// detects the sentinel and returns codes.NotFound.
+			return nil, errors.Join(ErrWorkerExitedBeforeRequest, err, process.Close(), process.Wait())
+		}
 		if closeError := process.Close(); closeError != nil {
 			return nil, errors.Join(err, closeError)
 		}

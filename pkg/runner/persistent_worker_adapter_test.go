@@ -37,7 +37,9 @@ func TestPersistentWorkerAdapterWriteRequest(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			var stdin bytes.Buffer
 			protocol := runner.NewPersistentWorkerAdapter(&stdin, bytes.NewReader(nil), 0)
-			require.NoError(t, protocol.WriteRequest(test.payload))
+			written, err := protocol.WriteRequest(test.payload)
+			require.NoError(t, err)
+			require.Equal(t, len(test.frame), written)
 			require.Equal(t, test.frame, stdin.Bytes())
 		})
 	}
@@ -51,16 +53,20 @@ func (writer persistentWorkerWriterFunc) Write(data []byte) (int, error) {
 
 func TestPersistentWorkerAdapterWriteRequestFailure(t *testing.T) {
 	writeError := errors.New("write failed")
+	// Payload is 3 bytes; its varint length header is a single byte, so a
+	// "zero bytes written" failure on the header write yields a total of 0,
+	// while a failure mid-payload yields 1 + (len-1) = 3 bytes written.
 	for _, test := range []struct {
-		name       string
-		failedCall int
-		writeError error
-		expected   error
+		name            string
+		failedCall      int
+		writeError      error
+		expected        error
+		expectedWritten int
 	}{
-		{name: "HeaderError", failedCall: 1, writeError: writeError, expected: writeError},
-		{name: "PayloadError", failedCall: 2, writeError: writeError, expected: writeError},
-		{name: "HeaderShortWrite", failedCall: 1, expected: io.ErrShortWrite},
-		{name: "PayloadShortWrite", failedCall: 2, expected: io.ErrShortWrite},
+		{name: "HeaderError", failedCall: 1, writeError: writeError, expected: writeError, expectedWritten: 0},
+		{name: "PayloadError", failedCall: 2, writeError: writeError, expected: writeError, expectedWritten: 3},
+		{name: "HeaderShortWrite", failedCall: 1, expected: io.ErrShortWrite, expectedWritten: 0},
+		{name: "PayloadShortWrite", failedCall: 2, expected: io.ErrShortWrite, expectedWritten: 3},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			calls := 0
@@ -72,7 +78,9 @@ func TestPersistentWorkerAdapterWriteRequestFailure(t *testing.T) {
 				return len(data), nil
 			})
 			protocol := runner.NewPersistentWorkerAdapter(stdin, bytes.NewReader(nil), 0)
-			require.ErrorIs(t, protocol.WriteRequest([]byte{0xff, 0x00, 0x80}), test.expected)
+			written, err := protocol.WriteRequest([]byte{0xff, 0x00, 0x80})
+			require.ErrorIs(t, err, test.expected)
+			require.Equal(t, test.expectedWritten, written)
 			require.Equal(t, test.failedCall, calls)
 		})
 	}
@@ -113,7 +121,9 @@ func TestPersistentWorkerAdapterConsecutiveFrames(t *testing.T) {
 	var stdin bytes.Buffer
 	protocol := runner.NewPersistentWorkerAdapter(&stdin, bytes.NewReader([]byte{2, 0xff, 0x00, 0, 1, 0x80}), 2)
 	for _, payload := range [][]byte{{0xff, 0x00}, {}, {0x80}} {
-		require.NoError(t, protocol.WriteRequest(payload))
+		written, err := protocol.WriteRequest(payload)
+		require.NoError(t, err)
+		require.Equal(t, 1+len(payload), written)
 		response, err := protocol.ReadResponse()
 		require.NoError(t, err)
 		require.Equal(t, payload, response)
