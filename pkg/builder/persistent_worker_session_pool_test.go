@@ -96,8 +96,10 @@ func TestPersistentWorkerSessionPoolUnusableSession(test *testing.T) {
 	fixture := newPersistentExecutorTestFixtureWithSessions(test, 2)
 
 	// If it's unknown whether a process was started, its workspace needs
-	// to be kept. This should not prevent the other session from being used.
+	// to be kept until it can be stopped. This should not prevent the
+	// other session from being used.
 	fixture.runner.EXPECT().CreateSession(gomock.Any(), gomock.Any()).Return(nil, status.Error(codes.Unavailable, "Connection lost"))
+	fixture.runner.EXPECT().CloseSession(gomock.Any(), gomock.Any()).Return(nil, status.Error(codes.Unavailable, "Connection lost")).Times(2)
 	response, _ := fixture.execute(context.Background(), fixture.request("tool", "source", nil))
 	require.Error(test, status.ErrorProto(response.Status))
 	require.DirExists(test, filepath.Join(fixture.nativePath, "1"))
@@ -112,7 +114,7 @@ func TestPersistentWorkerSessionPoolUnusableSession(test *testing.T) {
 
 	// Without any usable session, the slot must not be ready.
 	fixture.runner.EXPECT().ExecuteInPersistentWorker(gomock.Any(), gomock.Any()).Return(nil, status.Error(codes.Unavailable, "Connection lost"))
-	fixture.runner.EXPECT().CloseSession(gomock.Any(), gomock.Any()).Return(nil, status.Error(codes.Unavailable, "Connection lost")).Times(2)
+	fixture.runner.EXPECT().CloseSession(gomock.Any(), gomock.Any()).Return(nil, status.Error(codes.Unavailable, "Connection lost")).Times(3)
 	response, _ = fixture.execute(context.Background(), fixture.request("tool", "source", nil))
 	require.Error(test, status.ErrorProto(response.Status))
 	require.Error(test, fixture.executor.CheckReadiness(context.Background()))

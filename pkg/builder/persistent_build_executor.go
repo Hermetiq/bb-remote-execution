@@ -19,6 +19,7 @@ import (
 	"github.com/buildbarn/bb-storage/pkg/filesystem"
 	"github.com/buildbarn/bb-storage/pkg/filesystem/path"
 	"github.com/buildbarn/bb-storage/pkg/util"
+	"github.com/google/uuid"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -222,7 +223,7 @@ func (executor *PersistentBuildExecutor) Execute(ctx context.Context, filePool p
 		if retire || session.workspace.context.Err() != nil {
 			session.retiring = true
 			if !cleanupFailed {
-				if err := session.retireWithTimeout(ctx, false); err != nil {
+				if err := session.retireWithTimeout(ctx); err != nil {
 					attachErrorToExecuteResponse(response, err)
 				}
 			}
@@ -255,7 +256,7 @@ func (executor *PersistentBuildExecutor) Execute(ctx context.Context, filePool p
 	attachExecutionResult(executionContext, response, workResponse.GetExitCode(), runResponse.GetResourceUsage(), executionError, session.workspace.GetIOError())
 	if executionError != nil || session.workspace.context.Err() != nil {
 		cleanupContext, cancelCleanup := context.WithTimeout(context.WithoutCancel(ctx), executor.sessionPool.sessionCleanupTimeout)
-		err := session.stopProcess(cleanupContext, false)
+		err := session.stopProcess(cleanupContext)
 		cancelCleanup()
 		if err != nil {
 			cleanupFailed = true
@@ -315,8 +316,12 @@ func (executor *PersistentBuildExecutor) createProcess(ctx context.Context, sess
 	if session.sessionID != "" {
 		return nil
 	}
+	sessionID, err := uuid.NewRandom()
+	if err != nil {
+		return util.StatusWrapWithCode(err, codes.Internal, "Failed to generate session ID")
+	}
 	directoryPath := session.workspace.GetBuildDirectoryPath()
-	session.sessionCreationUncertain = true
+	session.sessionID = sessionID.String()
 	created, err := executor.sessionPool.runner.CreateSession(ctx, &runner_pb.CreateSessionRequest{
 		Arguments:            prepared.Arguments,
 		EnvironmentVariables: prepared.EnvironmentVariables,
@@ -325,23 +330,24 @@ func (executor *PersistentBuildExecutor) createProcess(ctx context.Context, sess
 		TemporaryDirectory:   directoryPath.Append(temporaryDirectoryComponent).GetUNIXString(),
 		ProcessStderrPath:    directoryPath.Append(persistentWorkerSessionLogsComponent).Append(stderrComponent).GetUNIXString(),
 		ServerLogsDirectory:  directoryPath.Append(persistentWorkerSessionLogsComponent).GetUNIXString(),
+		SessionId:            session.sessionID,
 	})
-	if created.GetSessionId() != "" {
-		session.sessionID = created.SessionId
-		session.sessionCreationUncertain = false
-		executor.sessionPool.addLease(created.SessionId, created.LeaseDuration.AsDuration())
-	}
 	if err != nil {
+		// Unless the runner confirmed that no process was started,
+		// retain the session ID, so that stopProcess() stops it.
 		for _, detail := range status.Convert(err).Details() {
 			if _, ok := detail.(*runner_pb.CreateSessionFailure); ok {
-				session.sessionCreationUncertain = false
+				session.forgetProcess()
+				break
 			}
 		}
 		return err
 	}
-	if session.sessionID == "" {
+	if created.GetSessionId() == "" {
 		return status.Error(codes.DataLoss, "Persistent runner returned no session ID")
 	}
+	session.sessionID = created.SessionId
+	executor.sessionPool.addLease(created.SessionId, created.LeaseDuration.AsDuration())
 	return nil
 }
 

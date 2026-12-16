@@ -37,6 +37,19 @@ type persistentRunnerSession struct {
 	err     error
 }
 
+// closedSessionIDRetention is the amount of time a runner remembers that a
+// session was closed before the request to create it arrived.
+const closedSessionIDRetention = time.Minute
+
+// persistentRunnerSessionCreation is a call to CreateSession that is in
+// progress.
+type persistentRunnerSessionCreation struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+	// Set if creation failed, but the compiler could not be stopped.
+	err error
+}
+
 // PersistentRunner implements the runner session service using retained
 // compiler processes on the local system.
 type PersistentRunner struct {
@@ -48,6 +61,8 @@ type PersistentRunner struct {
 	idleInvoker                  *cleaner.IdleInvoker
 	lock                         sync.Mutex
 	sessions                     map[string]*persistentRunnerSession
+	creations                    map[string]*persistentRunnerSessionCreation
+	closedSessionIDs             map[string]struct{}
 	closed                       bool
 	operations                   sync.WaitGroup
 	closeOnce                    sync.Once
@@ -82,6 +97,8 @@ func NewPersistentRunner(ctx context.Context, buildDirectory filesystem.Director
 		sessionLeaseDuration:         sessionLeaseDuration,
 		idleInvoker:                  idleInvoker,
 		sessions:                     map[string]*persistentRunnerSession{},
+		creations:                    map[string]*persistentRunnerSessionCreation{},
+		closedSessionIDs:             map[string]struct{}{},
 	}
 	context.AfterFunc(lifetimeContext, func() { server.Close() })
 	return server
@@ -115,14 +132,14 @@ func (server *PersistentRunner) CreateSession(ctx context.Context, request *runn
 	if err := ctx.Err(); err != nil {
 		return nil, status.FromContextError(err).Err()
 	}
-	server.lock.Lock()
-	if server.closed {
-		server.lock.Unlock()
-		return nil, status.Error(codes.Unavailable, "Persistent runner is shutting down")
+	sessionID := request.GetSessionId()
+	if sessionID == "" {
+		generatedID, err := uuid.NewRandom()
+		if err != nil {
+			return nil, util.StatusWrapWithCode(err, codes.Internal, "Failed to generate session ID")
+		}
+		sessionID = generatedID.String()
 	}
-	server.operations.Add(1)
-	server.lock.Unlock()
-	defer server.operations.Done()
 
 	sessionContext, cancelSession := context.WithCancel(server.lifetimeContext)
 	retained := false
@@ -130,6 +147,38 @@ func (server *PersistentRunner) CreateSession(ctx context.Context, request *runn
 		if !retained {
 			cancelSession()
 		}
+	}()
+	creation := &persistentRunnerSessionCreation{
+		cancel: cancelSession,
+		done:   make(chan struct{}),
+	}
+	server.lock.Lock()
+	if server.closed {
+		server.lock.Unlock()
+		return nil, status.Error(codes.Unavailable, "Persistent runner is shutting down")
+	}
+	if _, ok := server.closedSessionIDs[sessionID]; ok {
+		server.lock.Unlock()
+		return nil, status.Error(codes.Canceled, "Persistent worker session was closed before it was created")
+	}
+	if server.sessions[sessionID] != nil || server.creations[sessionID] != nil {
+		server.lock.Unlock()
+		creationStopped = false
+		return nil, status.Error(codes.AlreadyExists, "Persistent worker session already exists")
+	}
+	server.creations[sessionID] = creation
+	server.operations.Add(1)
+	server.lock.Unlock()
+	defer server.operations.Done()
+	defer func() {
+		server.lock.Lock()
+		if retained || creationStopped {
+			delete(server.creations, sessionID)
+		} else {
+			creation.err = returnError
+		}
+		server.lock.Unlock()
+		close(creation.done)
 	}()
 	stopCancellation := context.AfterFunc(ctx, cancelSession)
 	defer stopCancellation()
@@ -181,14 +230,13 @@ func (server *PersistentRunner) CreateSession(ctx context.Context, request *runn
 	if !stopCancellation() || ctx.Err() != nil {
 		return nil, status.FromContextError(ctx.Err()).Err()
 	}
-	sessionID, err := uuid.NewRandom()
-	if err != nil {
-		return nil, util.StatusWrapWithCode(err, codes.Internal, "Failed to generate session ID")
-	}
 	server.lock.Lock()
 	defer server.lock.Unlock()
 	if server.closed || server.lifetimeContext.Err() != nil {
 		return nil, status.Error(codes.Unavailable, "Persistent runner is shutting down")
+	}
+	if sessionContext.Err() != nil {
+		return nil, status.Error(codes.Canceled, "Persistent worker session was closed while it was being created")
 	}
 	select {
 	case <-process.Done():
@@ -200,13 +248,13 @@ func (server *PersistentRunner) CreateSession(ctx context.Context, request *runn
 		logExit: sync.OnceFunc(func() { server.logWorkerExit(process, request) }),
 		done:    make(chan struct{}),
 	}
-	server.sessions[sessionID.String()] = session
+	server.sessions[sessionID] = session
 	retained = true
-	response = &runner_pb.CreateSessionResponse{SessionId: sessionID.String()}
+	response = &runner_pb.CreateSessionResponse{SessionId: sessionID}
 	if server.sessionLeaseDuration > 0 {
 		session.leaseExpiration = time.Now().Add(server.sessionLeaseDuration)
 		session.leaseTimer = time.AfterFunc(server.sessionLeaseDuration, func() {
-			server.closeSessionIfExpired(sessionID.String(), session)
+			server.closeSessionIfExpired(sessionID, session)
 		})
 		response.LeaseDuration = durationpb.New(server.sessionLeaseDuration)
 	}
@@ -223,7 +271,7 @@ func (server *PersistentRunner) CreateSession(ctx context.Context, request *runn
 		}
 		session.err = server.releaseCleaner()
 		server.lock.Lock()
-		delete(server.sessions, sessionID.String())
+		delete(server.sessions, sessionID)
 		if session.leaseTimer != nil {
 			session.leaseTimer.Stop()
 		}
@@ -403,16 +451,38 @@ func (server *PersistentRunner) ExecuteInPersistentWorker(ctx context.Context, r
 }
 
 // CloseSession terminates and reaps a session's compiler, interrupting
-// any active exchange. Repeated closes and unknown, nonempty session
-// IDs succeed.
+// any active exchange. If the session is still being created, creation is
+// cancelled. Repeated closes and unknown, nonempty session IDs succeed.
+// Unknown IDs are remembered for a while, so that a request to create the
+// session that is delivered late does not start a compiler.
 func (server *PersistentRunner) CloseSession(ctx context.Context, request *runner_pb.SessionRequest) (*emptypb.Empty, error) {
 	if request.GetSessionId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "Missing session ID")
 	}
 	server.lock.Lock()
+	if creation := server.creations[request.SessionId]; creation != nil {
+		server.lock.Unlock()
+		creation.cancel()
+		select {
+		case <-creation.done:
+			if creation.err != nil {
+				return nil, util.StatusWrapWithCode(creation.err, codes.Internal, "Failed to stop persistent worker during creation")
+			}
+		case <-ctx.Done():
+			return nil, status.FromContextError(ctx.Err()).Err()
+		}
+		server.lock.Lock()
+	}
 	session := server.sessions[request.SessionId]
 	if session != nil {
 		session.closing = true
+	} else if _, ok := server.closedSessionIDs[request.SessionId]; !ok {
+		server.closedSessionIDs[request.SessionId] = struct{}{}
+		time.AfterFunc(closedSessionIDRetention, func() {
+			server.lock.Lock()
+			delete(server.closedSessionIDs, request.SessionId)
+			server.lock.Unlock()
+		})
 	}
 	server.lock.Unlock()
 	if session != nil {

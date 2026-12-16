@@ -26,6 +26,10 @@ service PersistentRunner {
   // Extends the lease of a session. NOT_FOUND is returned if the session no
   // longer exists.
   rpc RenewSession(SessionRequest) returns (google.protobuf.Empty);
+
+  // Stops a session's process. Once this succeeds, no process is running for
+  // the session ID, and none will be started by a CreateSession call that is
+  // still in progress. It also succeeds if the session doesn't exist.
   rpc CloseSession(SessionRequest) returns (google.protobuf.Empty);
 }
 
@@ -37,6 +41,12 @@ message CreateSessionRequest {
   string temporary_directory = 5;
   string process_stderr_path = 6;
   string server_logs_directory = 7;
+
+  // Unique identifier chosen by the caller, which must not be reused. If
+  // CreateSession fails without it being known whether a process was started,
+  // the caller can pass this to CloseSession to ensure that there is none. If
+  // not set, the runner generates one.
+  string session_id = 8;
 }
 
 message CreateSessionResponse {
@@ -51,8 +61,8 @@ message CreateSessionResponse {
 // Error detail attached to a failed CreateSession response only when no
 // session was retained and any started worker has been terminated and reaped.
 // The caller may discard the workspace and retry with a new session. Without
-// this detail, a failure without a session ID has an unknown creation outcome;
-// the caller must not delete files that a possibly live worker could still use.
+// this detail, a process may have been started. The caller must not delete
+// files that it could still use until CloseSession has succeeded.
 message CreateSessionFailure {}
 
 message SessionRequest {

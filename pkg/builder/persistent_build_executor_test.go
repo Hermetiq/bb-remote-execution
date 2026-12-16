@@ -530,6 +530,76 @@ func TestPersistentBuildExecutorConfirmedCreationFailure(test *testing.T) {
 	require.NoError(test, fixture.executor.Close(context.Background()))
 }
 
+func TestPersistentBuildExecutorAmbiguousCreationFailure(test *testing.T) {
+	// If CreateSession fails without it being known whether a compiler was
+	// started, the session must be closed using the ID that was sent to the
+	// runner, so that its place in the pool can be used again.
+	for _, failure := range []string{"Cancelled", "Transport"} {
+		// CloseSession may fail as well, in which case the workspace must
+		// be retained until a later attempt succeeds.
+		for _, closedBy := range []string{"Action", "NextAction", "OtherTool", "Readiness", "Shutdown"} {
+			test.Run(failure+"/"+closedBy, func(test *testing.T) {
+				fixture := newPersistentExecutorTestFixture(test)
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				var sessionID string
+				fixture.runner.EXPECT().CreateSession(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, request *runner_pb.CreateSessionRequest, options ...grpc.CallOption) (*runner_pb.CreateSessionResponse, error) {
+					sessionID = request.SessionId
+					if failure == "Cancelled" {
+						cancel()
+						<-ctx.Done()
+						return nil, status.FromContextError(ctx.Err()).Err()
+					}
+					return nil, status.Error(codes.Unavailable, "Connection lost")
+				})
+				expectClose := func(err error) *gomock.Call {
+					return fixture.runner.EXPECT().CloseSession(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, request *runner_pb.SessionRequest, options ...grpc.CallOption) (*emptypb.Empty, error) {
+						require.NoError(test, ctx.Err())
+						require.NotEmpty(test, sessionID)
+						require.Equal(test, sessionID, request.SessionId)
+						require.DirExists(test, filepath.Join(fixture.nativePath, "1"))
+						return &emptypb.Empty{}, err
+					})
+				}
+				if closedBy == "Action" {
+					expectClose(nil)
+				} else {
+					gomock.InOrder(expectClose(status.Error(codes.Unavailable, "Connection lost")), expectClose(nil))
+				}
+				response, _ := fixture.execute(ctx, fixture.request("tool", "source", nil))
+				require.Error(test, status.ErrorProto(response.Status))
+				if closedBy == "Action" {
+					require.NoDirExists(test, filepath.Join(fixture.nativePath, "1"))
+				} else {
+					require.DirExists(test, filepath.Join(fixture.nativePath, "1"))
+				}
+
+				if closedBy == "Readiness" {
+					fixture.ordinary.EXPECT().CheckReadiness(gomock.Any()).Return(nil)
+					fixture.runner.EXPECT().CheckReadiness(gomock.Any(), gomock.Any()).Return(&emptypb.Empty{}, nil)
+					require.NoError(test, fixture.executor.CheckReadiness(context.Background()))
+					require.NoDirExists(test, filepath.Join(fixture.nativePath, "1"))
+				}
+				if closedBy != "Shutdown" {
+					tool := "tool"
+					if closedBy == "OtherTool" {
+						tool = "other"
+					}
+					fixture.expectCreateSession("recovered")
+					fixture.expectExecute("recovered")
+					response, _ = fixture.execute(context.Background(), fixture.request(tool, "source", nil))
+					require.NoError(test, status.ErrorProto(response.Status))
+					fixture.expectCloseSession("recovered")
+				}
+				require.NoError(test, fixture.executor.Close(context.Background()))
+				children, err := os.ReadDir(fixture.nativePath)
+				require.NoError(test, err)
+				require.Empty(test, children)
+			})
+		}
+	}
+}
+
 func TestPersistentBuildExecutorConcurrentExecution(test *testing.T) {
 	fixture := newPersistentExecutorTestFixture(test)
 	request := fixture.request("tool", "source", nil)
@@ -683,121 +753,4 @@ func TestPersistentBuildExecutorIOFailure(test *testing.T) {
 			require.NoError(test, fixture.executor.Close(context.Background()))
 		})
 	}
-}
-
-// TestPersistentBuildExecutorTransientCreateSessionRecovery verifies that an
-// ambiguous CreateSession failure (e.g. a transient transport error without a
-// CreateSessionFailure detail) does not permanently wedge the session. The
-// workspace is retained, and the next action reattempts CreateSession on the
-// same workspace. A successful retry clears the uncertain state and runs the
-// action, instead of wedging on retirement forever.
-func TestPersistentBuildExecutorTransientCreateSessionRecovery(test *testing.T) {
-	fixture := newPersistentExecutorTestFixture(test)
-	request := fixture.request("tool", "source", nil)
-
-	// An ambiguous failure: no session ID and no CreateSessionFailure
-	// detail, so sessionCreationUncertain stays set.
-	fixture.runner.EXPECT().CreateSession(gomock.Any(), gomock.Any()).
-		Return(nil, status.Error(codes.Unavailable, "Connection lost"))
-	response, _ := fixture.execute(context.Background(), request)
-	require.Error(test, status.ErrorProto(response.Status))
-	require.DirExists(test, filepath.Join(fixture.nativePath, "1"))
-
-	// The next action must retry CreateSession on the retained workspace
-	// rather than refusing to retire. Recovery succeeds.
-	fixture.expectCreateSession("recovered")
-	fixture.expectExecute("recovered")
-	response, _ = fixture.execute(context.Background(), request)
-	require.NoError(test, status.ErrorProto(response.Status))
-
-	fixture.expectCloseSession("recovered")
-	require.NoError(test, fixture.executor.Close(context.Background()))
-	require.NoDirExists(test, filepath.Join(fixture.nativePath, "1"))
-}
-
-// TestPersistentBuildExecutorTransientCreateSessionShutdownCleanup verifies
-// that an uncertain session is force-resolved at shutdown, so that close
-// succeeds and the workspace's build directory is removed instead of leaked.
-func TestPersistentBuildExecutorTransientCreateSessionShutdownCleanup(test *testing.T) {
-	fixture := newPersistentExecutorTestFixture(test)
-	request := fixture.request("tool", "source", nil)
-
-	fixture.runner.EXPECT().CreateSession(gomock.Any(), gomock.Any()).
-		Return(nil, status.Error(codes.Unavailable, "Connection lost"))
-	response, _ := fixture.execute(context.Background(), request)
-	require.Error(test, status.ErrorProto(response.Status))
-	require.DirExists(test, filepath.Join(fixture.nativePath, "1"))
-
-	// No further CreateSession or CloseSession calls occur: the session
-	// never obtained a session ID. Shutdown must still delete the
-	// workspace instead of returning FailedPrecondition forever.
-	require.NoError(test, fixture.executor.Close(context.Background()))
-	require.NoDirExists(test, filepath.Join(fixture.nativePath, "1"))
-}
-
-// TestPersistentBuildExecutorTransientCreateSessionReadiness verifies that,
-// on a one-session pool, an ambiguous CreateSession failure does not make
-// CheckReadiness fail permanently: the uncertain session is retryable, so
-// readiness passes and the next action drives the retry to recovery.
-func TestPersistentBuildExecutorTransientCreateSessionReadiness(test *testing.T) {
-	fixture := newPersistentExecutorTestFixture(test)
-	request := fixture.request("tool", "source", nil)
-
-	fixture.runner.EXPECT().CreateSession(gomock.Any(), gomock.Any()).
-		Return(nil, status.Error(codes.Unavailable, "Connection lost"))
-	response, _ := fixture.execute(context.Background(), request)
-	require.Error(test, status.ErrorProto(response.Status))
-	require.DirExists(test, filepath.Join(fixture.nativePath, "1"))
-
-	// The uncertain session must not make the slot report unready.
-	fixture.ordinary.EXPECT().CheckReadiness(gomock.Any()).Return(nil)
-	fixture.runner.EXPECT().CheckReadiness(gomock.Any(), gomock.Any()).Return(&emptypb.Empty{}, nil)
-	require.NoError(test, fixture.executor.CheckReadiness(context.Background()))
-
-	fixture.expectCreateSession("recovered")
-	fixture.expectExecute("recovered")
-	response, _ = fixture.execute(context.Background(), request)
-	require.NoError(test, status.ErrorProto(response.Status))
-
-	fixture.expectCloseSession("recovered")
-	require.NoError(test, fixture.executor.Close(context.Background()))
-	require.NoDirExists(test, filepath.Join(fixture.nativePath, "1"))
-}
-
-// TestPersistentBuildExecutorTransientCreateSessionMismatchedTool verifies
-// that an uncertain session is only retried for a compatible command. A
-// different tool must not run its command on the retained workspace of
-// another tool. On a one-session pool such an action fails cleanly (retiring
-// an uncertain session remains impossible); a subsequent action for the
-// matching tool still recovers.
-func TestPersistentBuildExecutorTransientCreateSessionMismatchedTool(test *testing.T) {
-	fixture := newPersistentExecutorTestFixture(test)
-	toolARequest := fixture.request("tool-from-a", "source", nil)
-	toolBRequest := fixture.request("tool-from-b", "source", nil)
-
-	// Tool A: ambiguous CreateSession failure leaves the session uncertain
-	// with tool A's compatibility key.
-	fixture.runner.EXPECT().CreateSession(gomock.Any(), gomock.Any()).
-		Return(nil, status.Error(codes.Unavailable, "Connection lost"))
-	response, _ := fixture.execute(context.Background(), toolARequest)
-	require.Error(test, status.ErrorProto(response.Status))
-	require.DirExists(test, filepath.Join(fixture.nativePath, "1"))
-
-	// Tool B: a mismatched command must not reuse tool A's workspace.
-	// CreateSession must not be called; the action fails without running
-	// the wrong command on the wrong workspace.
-	response, _ = fixture.execute(context.Background(), toolBRequest)
-	require.Error(test, status.ErrorProto(response.Status))
-	require.DirExists(test, filepath.Join(fixture.nativePath, "1"))
-
-	// Tool A: the matching command still recovers by retrying CreateSession
-	// on the retained workspace.
-	fixture.expectCreateSession("recovered")
-	fixture.expectExecute("recovered")
-	response, _ = fixture.execute(context.Background(), toolARequest)
-	require.NoError(test, status.ErrorProto(response.Status))
-
-	fixture.expectCloseSession("recovered")
-	require.NoError(test, fixture.executor.Close(context.Background()))
-	require.NoDirExists(test, filepath.Join(fixture.nativePath, "1"))
 }

@@ -271,6 +271,79 @@ func TestPersistentRunnerShutdownDuringCreation(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestPersistentRunnerCallerProvidedSessionID(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	server, _ := newPersistentRunner(t, ctx, runner.NewPlainCommandCreator(&syscall.SysProcAttr{}))
+	create := func() (*runner_pb.CreateSessionResponse, error) {
+		return server.CreateSession(ctx, &runner_pb.CreateSessionRequest{
+			Arguments:         []string{fakeWorkerExecutable(t), "--mode=echo"},
+			ProcessStderrPath: uuid.NewString() + ".stderr",
+			SessionId:         "session",
+		})
+	}
+	created, err := create()
+	require.NoError(t, err)
+	require.Equal(t, "session", created.SessionId)
+
+	// Reusing the ID must not be reported as a confirmed failure, as that
+	// would cause the caller to forget about the existing session.
+	_, err = create()
+	require.Equal(t, codes.AlreadyExists, status.Code(err))
+	require.Empty(t, status.Convert(err).Details())
+
+	response, err := server.ExecuteInPersistentWorker(ctx, &runner_pb.ExecuteInPersistentWorkerRequest{SessionId: "session"})
+	require.NoError(t, err)
+	require.NotNil(t, response)
+	_, err = server.CloseSession(ctx, &runner_pb.SessionRequest{SessionId: "session"})
+	require.NoError(t, err)
+}
+
+func TestPersistentRunnerCloseSessionDuringCreation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	started, cancelled, finish := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	server, _ := newPersistentRunner(t, ctx, func(ctx context.Context, arguments []string, inputRoot *path.Builder, workingDirectory path.Parser, pathVariable string) (*exec.Cmd, error) {
+		close(started)
+		<-ctx.Done()
+		close(cancelled)
+		<-finish
+		return nil, ctx.Err()
+	})
+	creationDone := make(chan error, 1)
+	go func() {
+		_, err := server.CreateSession(ctx, &runner_pb.CreateSessionRequest{Arguments: []string{"compiler"}, SessionId: "session"})
+		creationDone <- err
+	}()
+	<-started
+
+	// Closing the session must cancel creation, but not return until
+	// creation has finished.
+	closeContext, cancelClose := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer cancelClose()
+	_, err := server.CloseSession(closeContext, &runner_pb.SessionRequest{SessionId: "session"})
+	require.Equal(t, codes.DeadlineExceeded, status.Code(err))
+	<-cancelled
+	close(finish)
+	_, err = server.CloseSession(ctx, &runner_pb.SessionRequest{SessionId: "session"})
+	require.NoError(t, err)
+	require.Error(t, <-creationDone)
+}
+
+func TestPersistentRunnerCloseSessionBeforeCreation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	server, _ := newPersistentRunner(t, ctx, func(ctx context.Context, arguments []string, inputRoot *path.Builder, workingDirectory path.Parser, pathVariable string) (*exec.Cmd, error) {
+		t.Error("No compiler should be started")
+		return nil, ctx.Err()
+	})
+	_, err := server.CloseSession(ctx, &runner_pb.SessionRequest{SessionId: "session"})
+	require.NoError(t, err)
+	_, err = server.CreateSession(ctx, &runner_pb.CreateSessionRequest{Arguments: []string{"compiler"}, SessionId: "session"})
+	require.Equal(t, codes.Canceled, status.Code(err))
+	require.Len(t, status.Convert(err).Details(), 1)
+}
+
 func TestPersistentRunnerCleanerLifetime(test *testing.T) {
 	for _, finish := range []string{"CloseSession", "Exit", "Shutdown"} {
 		test.Run(finish, func(test *testing.T) {

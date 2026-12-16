@@ -33,6 +33,7 @@ type CreateSessionRequest struct {
 	TemporaryDirectory   string                 `protobuf:"bytes,5,opt,name=temporary_directory,json=temporaryDirectory,proto3" json:"temporary_directory,omitempty"`
 	ProcessStderrPath    string                 `protobuf:"bytes,6,opt,name=process_stderr_path,json=processStderrPath,proto3" json:"process_stderr_path,omitempty"`
 	ServerLogsDirectory  string                 `protobuf:"bytes,7,opt,name=server_logs_directory,json=serverLogsDirectory,proto3" json:"server_logs_directory,omitempty"`
+	SessionId            string                 `protobuf:"bytes,8,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
 	unknownFields        protoimpl.UnknownFields
 	sizeCache            protoimpl.SizeCache
 }
@@ -112,6 +113,13 @@ func (x *CreateSessionRequest) GetProcessStderrPath() string {
 func (x *CreateSessionRequest) GetServerLogsDirectory() string {
 	if x != nil {
 		return x.ServerLogsDirectory
+	}
+	return ""
+}
+
+func (x *CreateSessionRequest) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
 	}
 	return ""
 }
@@ -356,7 +364,7 @@ var File_github_com_buildbarn_bb_remote_execution_pkg_proto_runner_persistent_ru
 
 const file_github_com_buildbarn_bb_remote_execution_pkg_proto_runner_persistent_runner_proto_rawDesc = "" +
 	"\n" +
-	"Qgithub.com/buildbarn/bb-remote-execution/pkg/proto/runner/persistent_runner.proto\x12\x10buildbarn.runner\x1aFgithub.com/buildbarn/bb-remote-execution/pkg/proto/runner/runner.proto\x1a\x19google/protobuf/any.proto\x1a\x1egoogle/protobuf/duration.proto\x1a\x1bgoogle/protobuf/empty.proto\"\xe8\x03\n" +
+	"Qgithub.com/buildbarn/bb-remote-execution/pkg/proto/runner/persistent_runner.proto\x12\x10buildbarn.runner\x1aFgithub.com/buildbarn/bb-remote-execution/pkg/proto/runner/runner.proto\x1a\x19google/protobuf/any.proto\x1a\x1egoogle/protobuf/duration.proto\x1a\x1bgoogle/protobuf/empty.proto\"\x87\x04\n" +
 	"\x14CreateSessionRequest\x12\x1c\n" +
 	"\targuments\x18\x01 \x03(\tR\targuments\x12u\n" +
 	"\x15environment_variables\x18\x02 \x03(\v2@.buildbarn.runner.CreateSessionRequest.EnvironmentVariablesEntryR\x14environmentVariables\x12+\n" +
@@ -364,7 +372,9 @@ const file_github_com_buildbarn_bb_remote_execution_pkg_proto_runner_persistent_
 	"\x14input_root_directory\x18\x04 \x01(\tR\x12inputRootDirectory\x12/\n" +
 	"\x13temporary_directory\x18\x05 \x01(\tR\x12temporaryDirectory\x12.\n" +
 	"\x13process_stderr_path\x18\x06 \x01(\tR\x11processStderrPath\x122\n" +
-	"\x15server_logs_directory\x18\a \x01(\tR\x13serverLogsDirectory\x1aG\n" +
+	"\x15server_logs_directory\x18\a \x01(\tR\x13serverLogsDirectory\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\b \x01(\tR\tsessionId\x1aG\n" +
 	"\x19EnvironmentVariablesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"x\n" +
