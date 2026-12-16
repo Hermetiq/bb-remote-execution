@@ -113,7 +113,7 @@ type PrepopulatedDirectory interface {
 
 	// ReadDirAll returns information about all children of the
 	// directory, including those that are hidden from ReadDir() by the
-	// filesystem's hidden files matcher (e.g. NFS .nfs* or macOS .*
+	// filesystem's hidden files matcher (e.g. NFS .nfs* or macOS ._*
 	// files). Callers that need to enumerate every entry for cleanup
 	// purposes should use this method instead of ReadDir(), so that
 	// hidden leaves are not silently retained.

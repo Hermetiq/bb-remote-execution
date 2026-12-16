@@ -156,34 +156,12 @@ func mergeVirtualBuildDirectoryContents(directory virtual.PrepopulatedDirectory,
 		childPath := pathTrace.Append(name)
 		childFetcher, leaf := child.GetPair()
 		if childFetcher == nil {
-			// Incoming leaf.
 			if _, ok := preservedFiles[childPath.GetUNIXString()]; ok {
-				// The existing entry is a preserved tool file;
-				// drop the incoming copy and keep the existing one.
 				leaf.Unlink()
 				delete(children, name)
-				continue
-			}
-			// Remove a stale existing leaf with the same name so
-			// that the incoming leaf can be created without
-			// EEXIST. On the virtual backend this may be a hidden
-			// survivor (e.g. NFS .nfs* or macOS ._*), invisible to
-			// ReadDir() and thus left behind by cleaning.
-			// Existing directories are left untouched, as those
-			// genuinely conflict with the incoming leaf.
-			existing, err := directory.LookupChild(name)
-			if err == nil {
-				if existingDirectory, _ := existing.GetPair(); existingDirectory == nil {
-					if err := directory.RemoveAll(name); err != nil {
-						return err
-					}
-				}
-			} else if !os.IsNotExist(err) {
-				return err
 			}
 			continue
 		}
-		// Incoming directory.
 		existing, err := directory.LookupChild(name)
 		if os.IsNotExist(err) {
 			continue
@@ -193,16 +171,7 @@ func mergeVirtualBuildDirectoryContents(directory virtual.PrepopulatedDirectory,
 		}
 		existingDirectory, _ := existing.GetPair()
 		if existingDirectory == nil {
-			// An existing leaf is in the way of the incoming
-			// directory. On the virtual backend this may be a
-			// hidden survivor left behind by cleaning. Remove it
-			// so the incoming directory can be created, instead of
-			// failing with ENOTDIR and tearing down the warm
-			// session.
-			if err := directory.RemoveAll(name); err != nil {
-				return err
-			}
-			continue
+			return syscall.ENOTDIR
 		}
 		if err := mergeVirtualBuildDirectoryContents(existingDirectory, childFetcher, childPath, preservedFiles); err != nil {
 			return err

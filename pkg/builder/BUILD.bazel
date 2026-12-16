@@ -107,7 +107,7 @@ go_test(
         "persistent_build_executor_test.go",
         "persistent_worker_command_test.go",
         "persistent_worker_helpers_test.go",
-        "persistent_worker_hidden_files_repro_test.go",
+        "persistent_worker_hidden_files_test.go",
         "persistent_worker_session_pool_test.go",
         "persistent_worker_workspace_test.go",
         "prefetching_build_executor_test.go",
