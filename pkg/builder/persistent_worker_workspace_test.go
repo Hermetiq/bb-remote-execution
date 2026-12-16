@@ -544,3 +544,84 @@ func TestPersistentWorkerWorkspaceCancellationAndIdleIOError(test *testing.T) {
 		})
 	}
 }
+
+// failingRemoveAllBuildDirectory wraps a BuildDirectory and makes the
+// first RemoveAll call fail, simulating a transient on-disk removal
+// failure (e.g. EBUSY from a lingering grandchild process or a
+// delete-pending handle). The next RemoveAll delegates to the wrapped
+// directory. This models the exact condition that previously wedged
+// persistent worker slots: stopWorker succeeds, the directory handles
+// close, but the on-disk session directory removal fails transiently.
+type failingRemoveAllBuildDirectory struct {
+	builder.BuildDirectory
+	failed atomic.Bool
+}
+
+func (d *failingRemoveAllBuildDirectory) RemoveAll(name path.Component) error {
+	if !d.failed.Swap(true) {
+		return status.Error(codes.Internal, "Failed to remove build directory: Transient removal failure")
+	}
+	return d.BuildDirectory.RemoveAll(name)
+}
+
+func TestPersistentWorkerWorkspaceCloseRetriesAfterDirectoryCloseFailure(test *testing.T) {
+	storage := newPersistentWorkspaceTestStorage(test)
+	rootDirectory, nativePath := storage.newNativeRoot()
+	var nextID atomic.Uint64
+	var cleans int
+	idleInvoker := cleaner.NewIdleInvoker(func(context.Context) error {
+		cleans++
+		return nil
+	})
+	// Mirror the production wiring from cmd/bb_worker/main.go:
+	// sharedBuildDirectory(cleanBuildDirectory(rootBuildDirectory(base))).
+	// The failing RemoveAll decorator sits below rootBuildDirectory, so
+	// it intercepts the on-disk removal of the session directory that
+	// sharedBuildDirectory.Close performs.
+	creator := builder.NewSharedBuildDirectoryCreator(
+		builder.NewCleanBuildDirectoryCreator(
+			builder.NewRootBuildDirectoryCreator(&failingRemoveAllBuildDirectory{BuildDirectory: rootDirectory}),
+			idleInvoker,
+		), &nextID, false,
+	)
+
+	workspace, err := builder.NewPersistentWorkerWorkspace(context.Background(), creator, pool.EmptyFilePool, "", nil, nil)
+	require.NoError(test, err)
+	workspacePath := filepath.Join(nativePath, workspace.GetBuildDirectoryPath().GetUNIXString())
+	stopCalls := 0
+	stopWorker := func(context.Context) error {
+		stopCalls++
+		return nil
+	}
+
+	// First Close: stopWorker succeeds and the directory handles close,
+	// but RemoveAll of the session directory fails transiently. The
+	// workspace must remain retryable (closed == false) and the on-disk
+	// directory must remain, as retirement did not complete.
+	firstErr := workspace.Close(context.Background(), stopWorker)
+	require.Error(test, firstErr)
+	require.Equal(test, 1, stopCalls)
+	require.DirExists(test, workspacePath)
+	// The workspace is mid-retirement, so a new action must not be able
+	// to slip into the half-retired slot (retiring == true).
+	_, err = workspace.Prepare(context.Background(), storage.addDirectory(&remoteexecution.Directory{}), persistentWorkspaceTestOutputs(test, ""))
+	require.Error(test, err)
+	// The IdleInvoker is acquired once at construction (clean #1) and
+	// released once during the failed close (clean #2); it must not be
+	// released again on retry, which would either panic at a zero use
+	// count or corrupt another session's count.
+	require.Equal(test, 2, cleans)
+
+	// Second Close: the retry re-attempts RemoveAll (now succeeding)
+	// without re-releasing the IdleInvoker or re-closing descriptors.
+	require.NoError(test, workspace.Close(context.Background(), stopWorker))
+	require.Equal(test, 2, stopCalls)
+	require.Equal(test, 2, cleans)
+	_, err = os.Stat(workspacePath)
+	require.True(test, os.IsNotExist(err))
+
+	// A subsequent Close is a no-op and returns nil.
+	require.NoError(test, workspace.Close(context.Background(), stopWorker))
+	require.Equal(test, 2, stopCalls)
+	require.Equal(test, 2, cleans)
+}

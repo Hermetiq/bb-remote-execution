@@ -3,6 +3,7 @@ package builder
 import (
 	"context"
 	"os"
+	"sync"
 
 	re_cas "github.com/buildbarn/bb-remote-execution/pkg/cas"
 	"github.com/buildbarn/bb-remote-execution/pkg/filesystem/access"
@@ -29,6 +30,16 @@ type naiveBuildDirectoryOptions struct {
 type naiveBuildDirectory struct {
 	filesystem.DirectoryCloser
 	options *naiveBuildDirectoryOptions
+
+	// Close is idempotent so that a failed persistent worker retirement
+	// can be retried. The underlying native directory Close() can fail
+	// transiently while still closing the descriptor (e.g. EIO), after
+	// which a retry would return EBADF forever; re-closing would also
+	// re-close a descriptor that no longer belongs to this handle. Run
+	// it exactly once and return the first result on every subsequent
+	// call, mirroring rootBuildDirectory.Close and virtualBuildDirectory.Close.
+	closeOnce sync.Once
+	closeErr  error
 }
 
 // NewNaiveBuildDirectory creates a BuildDirectory that is backed by a
@@ -51,6 +62,17 @@ func NewNaiveBuildDirectory(directory filesystem.DirectoryCloser, directoryFetch
 			blobUploader:         blobUploader,
 		},
 	}
+}
+
+// Close mirrors the no-op safety of rootBuildDirectory.Close and
+// virtualBuildDirectory.Close: it may be called more than once during a
+// retried retirement without re-closing an already-closed descriptor.
+// The first call's result is returned on every subsequent call.
+func (d *naiveBuildDirectory) Close() error {
+	d.closeOnce.Do(func() {
+		d.closeErr = d.DirectoryCloser.Close()
+	})
+	return d.closeErr
 }
 
 func (d *naiveBuildDirectory) EnterBuildDirectory(name path.Component) (BuildDirectory, error) {

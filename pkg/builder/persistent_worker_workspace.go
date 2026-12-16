@@ -323,9 +323,12 @@ func (lease *PersistentWorkerWorkspaceLease) Release() {
 
 // Close retires the workspace, calling stopWorker before closing or
 // deleting directories. The callback must confirm that the compiler has
-// stopped, or return an error. A failed stop retains the workspace and
-// may be retried; it never permits further Prepare calls. Close rejects
-// active leases. The caller must supply an independent cleanup context.
+// stopped, or return an error. A failed stop or a failure while closing
+// the directories retains the workspace and may be retried; it never
+// permits further Prepare calls. The directory close chain is idempotent,
+// so a retry re-attempts the parts that failed (e.g. on-disk removal)
+// without redoing work that already succeeded. Close rejects active
+// leases. The caller must supply an independent cleanup context.
 func (workspace *PersistentWorkerWorkspace) Close(ctx context.Context, stopWorker func(context.Context) error) error {
 	workspace.lock.Lock()
 	if workspace.closed {
@@ -348,11 +351,17 @@ func (workspace *PersistentWorkerWorkspace) Close(ctx context.Context, stopWorke
 	err := stopWorker(ctx)
 	if err == nil {
 		workspace.cancel()
-		inputRootCloseError := workspace.inputRoot.Close()
-		err = errors.Join(inputRootCloseError, workspace.buildDirectory.Close())
+		err = errors.Join(workspace.inputRoot.Close(), workspace.buildDirectory.Close())
 		workspace.lock.Lock()
-		workspace.closed = true
-		workspace.closeError = err
+		if err == nil {
+			// Only mark the workspace as permanently closed when the
+			// full retirement succeeded. A failure of the directory
+			// closes is, like a failed stop, a transient condition that
+			// the session pool expects to retry later; memoizing it
+			// would permanently wedge the pool slot.
+			workspace.closed = true
+			workspace.closeError = nil
+		}
 	} else {
 		workspace.lock.Lock()
 	}
