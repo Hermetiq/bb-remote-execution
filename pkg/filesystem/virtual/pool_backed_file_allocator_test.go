@@ -324,6 +324,121 @@ func TestPoolBackedFileAllocatorVirtualOpenSelfStaleAfterClose(t *testing.T) {
 	)
 }
 
+// TestPoolBackedFileAllocatorVirtualSetAttributesStaleAfterUnlink
+// verifies that VirtualSetAttributes on a dead leaf (referenceCount ==
+// 0, f.file == nil) returns StatusErrStale. Before the fix, a SETATTR
+// containing a size dereferenced the nil backing file through
+// virtualTruncate and panicked, while a SETATTR containing only
+// permissions silently mutated isExecutable and changeID on a dead
+// file.
+func TestPoolBackedFileAllocatorVirtualSetAttributesStaleAfterUnlink(t *testing.T) {
+	ctrl, ctx := gomock.WithContext(context.Background(), t)
+
+	filePool := mock.NewMockFilePool(ctrl)
+	underlyingFile := mock.NewMockFileReadWriter(ctrl)
+	filePool.EXPECT().NewFile(pool.ZeroHoleSource, uint64(0)).Return(underlyingFile, nil)
+	underlyingFile.EXPECT().Close()
+	errorLogger := mock.NewMockErrorLogger(ctrl)
+	defaultAttributesSetter := mock.NewMockDefaultAttributesSetter(ctrl)
+
+	f, err := virtual.NewPoolBackedFileAllocator(filePool, errorLogger, defaultAttributesSetter.Call, virtual.NoNamedAttributesFactory).
+		NewFile(pool.ZeroHoleSource, false, 0, virtual.ShareMaskWrite)
+	require.NoError(t, err)
+
+	// The reference count drops from one to zero due to file
+	// descriptor closure, leaving a dead leaf that is still
+	// reachable through the FUSE node table or NFSv4 handle pool.
+	f.VirtualClose(virtual.ShareMaskWrite)
+	f.Unlink()
+
+	// A SETATTR with a size must not panic through virtualTruncate.
+	require.Equal(t, virtual.StatusErrStale, f.VirtualSetAttributes(
+		ctx,
+		(&virtual.Attributes{}).SetSizeBytes(100),
+		0,
+		&virtual.Attributes{},
+	))
+
+	// A SETATTR with only permissions must not silently mutate a
+	// dead file's isExecutable and changeID.
+	require.Equal(t, virtual.StatusErrStale, f.VirtualSetAttributes(
+		ctx,
+		(&virtual.Attributes{}).SetPermissions(virtual.PermissionsRead|virtual.PermissionsWrite|virtual.PermissionsExecute),
+		0,
+		&virtual.Attributes{},
+	))
+
+	// A SETATTR with neither size nor permissions must also be
+	// rejected as stale, instead of returning StatusOK.
+	require.Equal(t, virtual.StatusErrStale, f.VirtualSetAttributes(
+		ctx,
+		&virtual.Attributes{},
+		0,
+		&virtual.Attributes{},
+	))
+}
+
+// TestPoolBackedFileAllocatorOperationsStaleAfterUnlink verifies that
+// the remaining operations that dereference f.file (VirtualAllocate,
+// VirtualRead, VirtualSeek and VirtualWrite) also return StatusErrStale
+// on a dead leaf, instead of panicking with a nil-pointer
+// dereference. The file is grown to a non-zero size first, so that the
+// VirtualSeek request would reach the f.file dereference in the absence
+// of the staleness guard.
+func TestPoolBackedFileAllocatorOperationsStaleAfterUnlink(t *testing.T) {
+	ctrl, ctx := gomock.WithContext(context.Background(), t)
+
+	filePool := mock.NewMockFilePool(ctrl)
+	underlyingFile := mock.NewMockFileReadWriter(ctrl)
+	filePool.EXPECT().NewFile(pool.ZeroHoleSource, uint64(0)).Return(underlyingFile, nil)
+	underlyingFile.EXPECT().Truncate(int64(1000))
+	underlyingFile.EXPECT().Close()
+	errorLogger := mock.NewMockErrorLogger(ctrl)
+	defaultAttributesSetter := mock.NewMockDefaultAttributesSetter(ctrl)
+	defaultAttributesSetter.EXPECT().Call(gomock.Any(), gomock.Any()).AnyTimes()
+
+	f, err := virtual.NewPoolBackedFileAllocator(filePool, errorLogger, defaultAttributesSetter.Call, virtual.NoNamedAttributesFactory).
+		NewFile(pool.ZeroHoleSource, false, 0, virtual.ShareMaskRead|virtual.ShareMaskWrite)
+	require.NoError(t, err)
+
+	// Grow the file to a non-zero size so that VirtualSeek with an
+	// offset below the size would dereference f.file if the guard
+	// were absent.
+	require.Equal(t, virtual.StatusOK, f.VirtualSetAttributes(
+		ctx,
+		(&virtual.Attributes{}).SetSizeBytes(1000),
+		0,
+		&virtual.Attributes{},
+	))
+
+	f.VirtualClose(virtual.ShareMaskRead | virtual.ShareMaskWrite)
+	f.Unlink()
+
+	t.Run("VirtualAllocate", func(t *testing.T) {
+		require.Equal(t, virtual.StatusErrStale, f.VirtualAllocate(ctx, 0, 10))
+	})
+
+	t.Run("VirtualRead", func(t *testing.T) {
+		var p [10]byte
+		n, eof, s := f.VirtualRead(ctx, p[:], 0)
+		require.Equal(t, virtual.StatusErrStale, s)
+		require.Equal(t, 0, n)
+		require.False(t, eof)
+	})
+
+	t.Run("VirtualSeek", func(t *testing.T) {
+		offset, s := f.VirtualSeek(ctx, 100, filesystem.Data)
+		require.Equal(t, virtual.StatusErrStale, s)
+		require.Nil(t, offset)
+	})
+
+	t.Run("VirtualWrite", func(t *testing.T) {
+		n, s := f.VirtualWrite(ctx, []byte("x"), 0)
+		require.Equal(t, virtual.StatusErrStale, s)
+		require.Equal(t, 0, n)
+	})
+}
+
 func TestPoolBackedFileAllocatorVirtualRead(t *testing.T) {
 	ctrl, ctx := gomock.WithContext(context.Background(), t)
 
