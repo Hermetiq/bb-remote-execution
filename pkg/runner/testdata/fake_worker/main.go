@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -18,6 +19,9 @@ import (
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
 )
+
+// allocatedMemory is global to prevent it from being garbage collected.
+var allocatedMemory []byte
 
 // Fake worker binary to process test requests.
 func main() {
@@ -59,7 +63,7 @@ func run(mode string) error {
 		// is still working on a request.
 		time.Sleep(time.Hour)
 		return nil
-	case "echo", "burn-cpu", "proto", "stderr", "wait", "exit", "exit-259", "truncated", "invalid-length", "oversized", "close-stdin":
+	case "allocate", "echo", "burn-cpu", "proto", "stderr", "wait", "exit", "exit-259", "truncated", "invalid-length", "oversized", "close-stdin":
 	case "exit-idle":
 		return nil
 	case "exit-startup":
@@ -98,6 +102,16 @@ func run(mode string) error {
 		}
 		response := append(fmt.Appendf(nil, "%s:%d:", workerID, requestIndex), request...)
 		switch mode {
+		case "allocate":
+			// The request contains the number of mebibytes of memory
+			// that should be in use after completing the request.
+			mebibytes, err := strconv.Atoi(string(request))
+			if err != nil {
+				return err
+			}
+			allocatedMemory = nil
+			debug.FreeOSMemory()
+			allocatedMemory = bytes.Repeat([]byte{1}, mebibytes<<20)
 		case "burn-cpu":
 			// The request contains the number of milliseconds of CPU
 			// time to consume.

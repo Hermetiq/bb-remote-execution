@@ -160,3 +160,27 @@ func TestQuotaEnforcingFilePoolExample(t *testing.T) {
 	require.Equal(t, err, status.Error(codes.InvalidArgument, "File size quota reached"))
 	testRemainingQuota(t, ctrl, underlyingPool, filePool, 10, 1000)
 }
+
+func TestQuotaEnforcingFilePoolGetUtilization(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	underlyingPool := mock.NewMockFilePool(ctrl)
+	filePool := pool.NewQuotaEnforcingFilePool(underlyingPool, 10, 1000)
+	require.Zero(t, filePool.GetUtilization())
+
+	// The utilization should be that of the quota that is closest to
+	// being reached.
+	underlyingFile := mock.NewMockFileReadWriter(ctrl)
+	underlyingPool.EXPECT().NewFile(pool.ZeroHoleSource, uint64(0)).Return(underlyingFile, nil)
+	f, err := filePool.NewFile(pool.ZeroHoleSource, 0)
+	require.NoError(t, err)
+	require.InDelta(t, 0.1, filePool.GetUtilization(), 0.001)
+	underlyingFile.EXPECT().Truncate(int64(750))
+	require.NoError(t, f.Truncate(750))
+	require.InDelta(t, 0.75, filePool.GetUtilization(), 0.001)
+	underlyingFile.EXPECT().Close()
+	require.NoError(t, f.Close())
+	require.Zero(t, filePool.GetUtilization())
+
+	// Nothing can be stored if the quota is zero.
+	require.Zero(t, pool.NewQuotaEnforcingFilePool(underlyingPool, 0, 0).GetUtilization())
+}

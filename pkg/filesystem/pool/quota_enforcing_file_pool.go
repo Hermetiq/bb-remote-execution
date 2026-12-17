@@ -13,7 +13,20 @@ import (
 // subtracted/added atomically. It is used to store the number of files
 // and bytes of space available.
 type quotaMetric struct {
+	maximum   uint64
 	remaining atomic.Uint64
+}
+
+func (m *quotaMetric) initialize(maximum uint64) {
+	m.maximum = maximum
+	m.remaining.Store(maximum)
+}
+
+func (m *quotaMetric) getUtilization() float64 {
+	if m.maximum == 0 {
+		return 0
+	}
+	return float64(m.maximum-m.remaining.Load()) / float64(m.maximum)
 }
 
 func (m *quotaMetric) allocate(v uint64) bool {
@@ -32,7 +45,9 @@ func (m *quotaMetric) release(v uint64) {
 	m.remaining.Add(v)
 }
 
-type quotaEnforcingFilePool struct {
+// QuotaEnforcingFilePool is a decorator for FilePool that enforces disk
+// quotas.
+type QuotaEnforcingFilePool struct {
 	base FilePool
 
 	filesRemaining quotaMetric
@@ -44,16 +59,24 @@ type quotaEnforcingFilePool struct {
 // FilePool, while also limiting the total size of all files that are
 // extracted. Space is reclaimed by either truncating files or closing
 // them.
-func NewQuotaEnforcingFilePool(base FilePool, maximumFileCount, maximumTotalSize uint64) FilePool {
-	fp := &quotaEnforcingFilePool{
+func NewQuotaEnforcingFilePool(base FilePool, maximumFileCount, maximumTotalSize uint64) *QuotaEnforcingFilePool {
+	fp := &QuotaEnforcingFilePool{
 		base: base,
 	}
-	fp.filesRemaining.remaining.Store(maximumFileCount)
-	fp.bytesRemaining.remaining.Store(maximumTotalSize)
+	fp.filesRemaining.initialize(maximumFileCount)
+	fp.bytesRemaining.initialize(maximumTotalSize)
 	return fp
 }
 
-func (fp *quotaEnforcingFilePool) NewFile(holeSource HoleSource, size uint64) (filesystem.FileReadWriter, error) {
+// GetUtilization returns the fraction of the quota that is currently in use,
+// as a value between zero and one. It considers the quota that is closest to
+// being reached.
+func (fp *QuotaEnforcingFilePool) GetUtilization() float64 {
+	return max(fp.filesRemaining.getUtilization(), fp.bytesRemaining.getUtilization())
+}
+
+// NewFile creates a file that counts toward the quota until it is closed.
+func (fp *QuotaEnforcingFilePool) NewFile(holeSource HoleSource, size uint64) (filesystem.FileReadWriter, error) {
 	if !fp.filesRemaining.allocate(1) {
 		return nil, status.Error(codes.InvalidArgument, "File count quota reached")
 	}
@@ -76,7 +99,7 @@ func (fp *quotaEnforcingFilePool) NewFile(holeSource HoleSource, size uint64) (f
 type quotaEnforcingFile struct {
 	filesystem.FileReadWriter
 
-	pool *quotaEnforcingFilePool
+	pool *QuotaEnforcingFilePool
 	size uint64
 }
 

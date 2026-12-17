@@ -37,6 +37,9 @@ type PersistentWorkerSessionResources struct {
 	Flush        StorageFlusher
 	// FilePool must outlive individual actions.
 	FilePool pool.FilePool
+	// GetFilePoolUtilization optionally returns the fraction of FilePool's
+	// quota that is in use.
+	GetFilePoolUtilization func() float64
 	// Clock is used to enforce execution timeouts.
 	Clock clock.Clock
 }
@@ -57,7 +60,17 @@ type persistentWorkerSession struct {
 	// Number of requests sent to the process.
 	requestsCount uint64
 	retiring      bool
+
+	// Amount of memory used by the process when it last completed a
+	// request. Protected by the pool's lock.
+	memorySizeBytes uint64
 }
+
+// maximumIdleFilePoolUtilization is the maximum fraction of the file pool's
+// quota that may be in use while a process is idle. At that point, only files
+// remain that the process has created for its own use. If these were
+// permitted to accumulate, they would eventually cause an action to fail.
+const maximumIdleFilePoolUtilization = 0.5
 
 type persistentWorkerSessionLease struct {
 	duration time.Duration
@@ -73,6 +86,8 @@ type PersistentWorkerSessionPool struct {
 	runner                runner_pb.PersistentRunnerClient
 	clock                 clock.Clock
 	sessionCleanupTimeout time.Duration
+	// If zero, no limit is enforced.
+	maximumMemorySizeBytes uint64
 
 	closeLock sync.Mutex
 
@@ -86,22 +101,27 @@ type PersistentWorkerSessionPool struct {
 	// are executing an action, as downloading inputs and uploading outputs
 	// may take longer than the duration of the lease.
 	leases map[string]persistentWorkerSessionLease
+	// Sum of the memory used by all processes.
+	memorySizeBytes uint64
 }
 
 // NewPersistentWorkerSessionPool creates a pool that retains at most one
 // persistent worker process for every element of resources. There must be
 // at least as many elements as PersistentBuildExecutors using the pool. The
 // context must outlive individual actions. SessionCleanupTimeout bounds
-// cleanup independently of action cancellation.
-func NewPersistentWorkerSessionPool(ctx context.Context, runner runner_pb.PersistentRunnerClient, clock clock.Clock, sessionCleanupTimeout time.Duration, resources []PersistentWorkerSessionResources) *PersistentWorkerSessionPool {
+// cleanup independently of action cancellation. If maximumMemorySizeBytes is
+// non-zero, idle processes are stopped if processes collectively use more
+// memory than that.
+func NewPersistentWorkerSessionPool(ctx context.Context, runner runner_pb.PersistentRunnerClient, clock clock.Clock, sessionCleanupTimeout time.Duration, maximumMemorySizeBytes uint64, resources []PersistentWorkerSessionResources) *PersistentWorkerSessionPool {
 	registerPersistentWorkerPrometheusMetrics()
 
 	sessionPool := &PersistentWorkerSessionPool{
-		lifetimeContext:       ctx,
-		runner:                runner,
-		clock:                 clock,
-		sessionCleanupTimeout: sessionCleanupTimeout,
-		leases:                map[string]persistentWorkerSessionLease{},
+		lifetimeContext:        ctx,
+		runner:                 runner,
+		clock:                  clock,
+		sessionCleanupTimeout:  sessionCleanupTimeout,
+		maximumMemorySizeBytes: maximumMemorySizeBytes,
+		leases:                 map[string]persistentWorkerSessionLease{},
 	}
 	for _, sessionResources := range resources {
 		sessionPool.idle = append(sessionPool.idle, &persistentWorkerSession{
@@ -200,6 +220,48 @@ func (sessionPool *PersistentWorkerSessionPool) release(session *persistentWorke
 		persistentWorkerProcessesIdle.Inc()
 	}
 	sessionPool.lock.Unlock()
+}
+
+// takeExcess removes the least recently used idle process from the pool if
+// processes collectively use too much memory, skipping ones that have already
+// been attempted. It also returns the amount of memory that the process uses.
+// This no longer counts toward the total, so that other callers don't stop
+// more processes than needed while this one is being stopped.
+func (sessionPool *PersistentWorkerSessionPool) takeExcess(attempted map[*persistentWorkerSession]struct{}) (*persistentWorkerSession, uint64) {
+	sessionPool.lock.Lock()
+	defer sessionPool.lock.Unlock()
+	if sessionPool.maximumMemorySizeBytes == 0 || sessionPool.memorySizeBytes <= sessionPool.maximumMemorySizeBytes {
+		return nil, 0
+	}
+	for index, session := range sessionPool.idle {
+		if _, ok := attempted[session]; !ok && session.memorySizeBytes > 0 {
+			memorySizeBytes := session.memorySizeBytes
+			session.setMemorySizeLocked(0)
+			return sessionPool.takeIdleAtIndex(index), memorySizeBytes
+		}
+	}
+	return nil, 0
+}
+
+// enforceMemoryLimit stops idle processes until the remaining ones don't
+// exceed the maximum amount of memory, or until none are idle. It must only
+// be called by a PersistentBuildExecutor that does not own a session, as it
+// only takes a single one at a time. This ensures that there are enough
+// sessions for all others.
+func (sessionPool *PersistentWorkerSessionPool) enforceMemoryLimit(ctx context.Context) {
+	attempted := map[*persistentWorkerSession]struct{}{}
+	for {
+		session, memorySizeBytes := sessionPool.takeExcess(attempted)
+		if session == nil {
+			return
+		}
+		attempted[session] = struct{}{}
+		if err := session.retireWithTimeout(ctx, persistentWorkerStopReasonMemoryLimit); err != nil {
+			log.Printf("Failed to stop persistent worker to free up memory: %s", err)
+			session.setMemorySize(memorySizeBytes)
+		}
+		sessionPool.release(session)
+	}
 }
 
 // takeUnusable removes an idle session from the pool whose process can no
@@ -369,8 +431,24 @@ func (session *persistentWorkerSession) setProcess(sessionID string) {
 // process does not exist. This permits a new one to be created.
 func (session *persistentWorkerSession) forgetProcess() {
 	session.pool.removeLease(session.sessionID)
+	session.setMemorySize(0)
 	session.sessionID = ""
 	persistentWorkerProcessesBusy.Dec()
+}
+
+// setMemorySize records how much memory the session's process is using.
+func (session *persistentWorkerSession) setMemorySize(sizeBytes uint64) {
+	session.pool.lock.Lock()
+	session.setMemorySizeLocked(sizeBytes)
+	session.pool.lock.Unlock()
+}
+
+// setMemorySizeLocked is identical to setMemorySize, except that the pool's
+// lock must be held by the caller.
+func (session *persistentWorkerSession) setMemorySizeLocked(sizeBytes uint64) {
+	persistentWorkerMemorySizeBytes.Add(float64(sizeBytes) - float64(session.memorySizeBytes))
+	session.pool.memorySizeBytes += sizeBytes - session.memorySizeBytes
+	session.memorySizeBytes = sizeBytes
 }
 
 func (session *persistentWorkerSession) stopProcess(ctx context.Context, reason persistentWorkerStopReason) error {

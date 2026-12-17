@@ -33,7 +33,10 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 )
 
-const persistentExecutorTestMaximumInputFiles = 10
+const (
+	persistentExecutorTestMaximumInputFiles      = 10
+	persistentExecutorTestMaximumMemorySizeBytes = 1000
+)
 
 type persistentExecutorTestFixture struct {
 	test          *testing.T
@@ -49,6 +52,8 @@ type persistentExecutorTestFixture struct {
 	cancel        context.CancelFunc
 	hooks         []*persistentWorkspaceHookDirectory
 	storeOutputs  *gomock.Call
+
+	filePoolUtilization float64
 }
 
 func newPersistentExecutorTestFixture(test *testing.T) *persistentExecutorTestFixture {
@@ -105,15 +110,16 @@ func newPersistentExecutorTestFixtureWithSessions(test *testing.T, maximumSessio
 	var resources []builder.PersistentWorkerSessionResources
 	for range maximumSessions {
 		resources = append(resources, builder.PersistentWorkerSessionResources{
-			BuildDirectoryCreator: creator,
-			ReadInfo:              storage.readInfo,
-			BlobUploader:          storage.uploader,
-			Flush:                 func(ctx context.Context) error { return fixture.flush(ctx) },
-			FilePool:              pool.EmptyFilePool,
-			Clock:                 clock.SystemClock,
+			BuildDirectoryCreator:  creator,
+			ReadInfo:               storage.readInfo,
+			BlobUploader:           storage.uploader,
+			Flush:                  func(ctx context.Context) error { return fixture.flush(ctx) },
+			FilePool:               pool.EmptyFilePool,
+			GetFilePoolUtilization: func() float64 { return fixture.filePoolUtilization },
+			Clock:                  clock.SystemClock,
 		})
 	}
-	fixture.sessionPool = builder.NewPersistentWorkerSessionPool(lifetimeContext, fixture.runner, clock.SystemClock, time.Second, resources)
+	fixture.sessionPool = builder.NewPersistentWorkerSessionPool(lifetimeContext, fixture.runner, clock.SystemClock, time.Second, persistentExecutorTestMaximumMemorySizeBytes, resources)
 	fixture.executor = fixture.newExecutor()
 	return fixture
 }

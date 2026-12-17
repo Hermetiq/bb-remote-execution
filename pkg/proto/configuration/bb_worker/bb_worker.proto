@@ -458,6 +458,12 @@ message RunnerConfiguration {
   // Targets using such rules need to set the execution property
   // "persistentWorkerProtocol" to "json", which causes their actions to be
   // executed without a persistent worker.
+  //
+  // Files that persistent workers store in their temporary directory remain
+  // present until the process is stopped. They count toward
+  // maximum_file_pool_file_count and maximum_file_pool_size_bytes, which
+  // apply to every process separately. Processes are stopped if such files use
+  // up more than half of these.
   bool enable_persistent_workers = 17;
 
   // Maximum number of persistent worker processes to keep, including ones
@@ -485,6 +491,24 @@ message RunnerConfiguration {
   //
   // If zero, the maximum is 100000.
   uint64 maximum_persistent_worker_input_files = 19;
+
+  // Maximum amount of memory that persistent worker processes may use, in
+  // bytes. If this is exceeded after an action completes, idle processes are
+  // stopped, starting with the one that is least recently used.
+  //
+  // This makes it possible to set maximum_persistent_workers to a value that
+  // is suitable for small processes, without running out of memory if some of
+  // them are large.
+  //
+  // Processes that are executing an action are never stopped. Their memory
+  // usage is only updated when the action completes. This value should
+  // therefore be lower than the amount of memory that is available to
+  // bb_runner, leaving space for such processes to grow and for actions that
+  // don't use persistent workers.
+  //
+  // Memory usage is only measured on Linux. This option has no effect on
+  // other platforms. If zero, memory usage is not limited.
+  uint64 maximum_persistent_workers_memory_size_bytes = 20;
 }
 
 message CompletedActionLoggingConfiguration {

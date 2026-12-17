@@ -82,4 +82,11 @@ message ExecuteInPersistentWorkerResponse {
   // Resources used by the worker process while it ran this request. Empty on
   // platforms where this cannot be measured.
   repeated google.protobuf.Any resource_usage = 2;
+
+  // Amount of memory that the worker process and its children were using
+  // when the request completed, excluding memory that the kernel can reclaim
+  // (e.g., files that are mapped into memory). bb_worker uses this to
+  // determine whether the process can be kept while it is idle. Zero on
+  // platforms where this cannot be measured.
+  uint64 unreclaimable_memory_size_bytes = 3;
 }

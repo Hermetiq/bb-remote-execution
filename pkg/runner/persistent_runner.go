@@ -493,8 +493,12 @@ func (server *PersistentRunner) ExecuteInPersistentWorker(ctx context.Context, r
 			stderrOffset,
 		)
 	}
-	executeResponse := &runner_pb.ExecuteInPersistentWorkerResponse{SerializedWorkResponse: response}
-	if resourceUsage := getResourceUsage(); resourceUsage != nil {
+	resourceUsage, memorySizeBytes := getResourceUsage()
+	executeResponse := &runner_pb.ExecuteInPersistentWorkerResponse{
+		SerializedWorkResponse:       response,
+		UnreclaimableMemorySizeBytes: uint64(memorySizeBytes),
+	}
+	if resourceUsage != nil {
 		// Failing to report resource usage must not discard the
 		// results of a request that completed successfully.
 		if message, err := anypb.New(resourceUsage); err == nil {

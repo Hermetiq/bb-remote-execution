@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -607,6 +608,34 @@ func TestPersistentRunnerResourceUsage(t *testing.T) {
 			require.Positive(t, expensive.MaximumResidentSetSize)
 			cheap := getUsage("0")
 			require.Less(t, cheap.UserTime.AsDuration()+cheap.SystemTime.AsDuration(), 200*time.Millisecond)
+		})
+	}
+}
+
+func TestPersistentRunnerMemorySize(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Memory usage of persistent workers is only measured on Linux")
+	}
+	for name, arguments := range map[string][]string{
+		"Direct":  nil,
+		"Wrapped": {"--wrap"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			server, _ := newPersistentRunner(t, ctx, runner.NewPlainCommandCreator(&syscall.SysProcAttr{}))
+			sessionID := createPersistentRunnerSession(t, server, ctx, "allocate", arguments...)
+
+			// Memory that is in use after the request should be
+			// reported, not the peak of the current or earlier ones.
+			for _, mebibytes := range []uint64{128, 0, 64} {
+				response, err := server.ExecuteInPersistentWorker(ctx, &runner_pb.ExecuteInPersistentWorkerRequest{
+					SessionId: sessionID, SerializedWorkRequest: []byte(strconv.FormatUint(mebibytes, 10)),
+				})
+				require.NoError(t, err)
+				require.GreaterOrEqual(t, response.UnreclaimableMemorySizeBytes, mebibytes<<20)
+				require.Less(t, response.UnreclaimableMemorySizeBytes, (mebibytes+32)<<20)
+			}
 		})
 	}
 }

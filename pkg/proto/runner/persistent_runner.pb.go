@@ -309,11 +309,12 @@ func (x *ExecuteInPersistentWorkerRequest) GetSerializedWorkRequest() []byte {
 }
 
 type ExecuteInPersistentWorkerResponse struct {
-	state                  protoimpl.MessageState `protogen:"open.v1"`
-	SerializedWorkResponse []byte                 `protobuf:"bytes,1,opt,name=serialized_work_response,json=serializedWorkResponse,proto3" json:"serialized_work_response,omitempty"`
-	ResourceUsage          []*anypb.Any           `protobuf:"bytes,2,rep,name=resource_usage,json=resourceUsage,proto3" json:"resource_usage,omitempty"`
-	unknownFields          protoimpl.UnknownFields
-	sizeCache              protoimpl.SizeCache
+	state                        protoimpl.MessageState `protogen:"open.v1"`
+	SerializedWorkResponse       []byte                 `protobuf:"bytes,1,opt,name=serialized_work_response,json=serializedWorkResponse,proto3" json:"serialized_work_response,omitempty"`
+	ResourceUsage                []*anypb.Any           `protobuf:"bytes,2,rep,name=resource_usage,json=resourceUsage,proto3" json:"resource_usage,omitempty"`
+	UnreclaimableMemorySizeBytes uint64                 `protobuf:"varint,3,opt,name=unreclaimable_memory_size_bytes,json=unreclaimableMemorySizeBytes,proto3" json:"unreclaimable_memory_size_bytes,omitempty"`
+	unknownFields                protoimpl.UnknownFields
+	sizeCache                    protoimpl.SizeCache
 }
 
 func (x *ExecuteInPersistentWorkerResponse) Reset() {
@@ -360,6 +361,13 @@ func (x *ExecuteInPersistentWorkerResponse) GetResourceUsage() []*anypb.Any {
 	return nil
 }
 
+func (x *ExecuteInPersistentWorkerResponse) GetUnreclaimableMemorySizeBytes() uint64 {
+	if x != nil {
+		return x.UnreclaimableMemorySizeBytes
+	}
+	return 0
+}
+
 var File_github_com_buildbarn_bb_remote_execution_pkg_proto_runner_persistent_runner_proto protoreflect.FileDescriptor
 
 const file_github_com_buildbarn_bb_remote_execution_pkg_proto_runner_persistent_runner_proto_rawDesc = "" +
@@ -389,10 +397,11 @@ const file_github_com_buildbarn_bb_remote_execution_pkg_proto_runner_persistent_
 	" ExecuteInPersistentWorkerRequest\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x126\n" +
-	"\x17serialized_work_request\x18\x02 \x01(\fR\x15serializedWorkRequest\"\x9a\x01\n" +
+	"\x17serialized_work_request\x18\x02 \x01(\fR\x15serializedWorkRequest\"\xe1\x01\n" +
 	"!ExecuteInPersistentWorkerResponse\x128\n" +
 	"\x18serialized_work_response\x18\x01 \x01(\fR\x16serializedWorkResponse\x12;\n" +
-	"\x0eresource_usage\x18\x02 \x03(\v2\x14.google.protobuf.AnyR\rresourceUsage2\xe2\x03\n" +
+	"\x0eresource_usage\x18\x02 \x03(\v2\x14.google.protobuf.AnyR\rresourceUsage\x12E\n" +
+	"\x1funreclaimable_memory_size_bytes\x18\x03 \x01(\x04R\x1cunreclaimableMemorySizeBytes2\xe2\x03\n" +
 	"\x10PersistentRunner\x12Q\n" +
 	"\x0eCheckReadiness\x12'.buildbarn.runner.CheckReadinessRequest\x1a\x16.google.protobuf.Empty\x12`\n" +
 	"\rCreateSession\x12&.buildbarn.runner.CreateSessionRequest\x1a'.buildbarn.runner.CreateSessionResponse\x12\x84\x01\n" +

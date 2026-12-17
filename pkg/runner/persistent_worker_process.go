@@ -132,8 +132,8 @@ func (process *PersistentWorkerProcess) stop() {
 }
 
 // Close closes the protocol pipes, kills the worker and its children, and
-// waits for it to be reaped. It may be called multiple times, including concurrently,
-// and does not report the worker's exit status as an error.
+// waits for it to be reaped. It may be called multiple times, including
+// concurrently, and does not report the worker's exit status as an error.
 func (process *PersistentWorkerProcess) Close() error {
 	process.stop()
 	if process.stopError != nil {

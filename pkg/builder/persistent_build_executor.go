@@ -2,6 +2,7 @@ package builder
 
 import (
 	"context"
+	"log"
 	"math"
 	"sync"
 	"time"
@@ -198,7 +199,10 @@ func (executor *PersistentBuildExecutor) Execute(ctx context.Context, filePool p
 		attachErrorToExecuteResponse(response, err)
 		return response
 	}
-	defer executor.sessionPool.release(session)
+	defer func() {
+		executor.sessionPool.release(session)
+		executor.sessionPool.enforceMemoryLimit(ctx)
+	}()
 	if session.workspace == nil {
 		session.workspace, err = NewPersistentWorkerWorkspace(executor.sessionPool.lifetimeContext, session.BuildDirectoryCreator, session.FilePool, prepared.WorkingDirectory, prepared.toolInputPaths, executor.inputRootCharacterDevices)
 		if err != nil {
@@ -210,6 +214,7 @@ func (executor *PersistentBuildExecutor) Execute(ctx context.Context, filePool p
 
 	var lease *PersistentWorkerWorkspaceLease
 	retire := true
+	retireReason := persistentWorkerStopReasonFailed
 	cleanupFailed := false
 	defer func() {
 		if ioError := session.workspace.GetIOError(); ioError != nil {
@@ -230,14 +235,33 @@ func (executor *PersistentBuildExecutor) Execute(ctx context.Context, filePool p
 		if err := session.Flush(ctx); err != nil {
 			attachFlushErrorToExecuteResponse(response, err)
 		}
+		if !retire {
+			// Free up space now, instead of when the session is used
+			// again. If this reveals that the session can't be used
+			// again, the results of this action are still valid.
+			if err := lease.Clean(); err != nil {
+				log.Printf("Stopping persistent worker, as its workspace could not be cleaned: %s", err)
+				retire = true
+			} else if getUtilization := session.GetFilePoolUtilization; getUtilization != nil && getUtilization() > maximumIdleFilePoolUtilization {
+				retire = true
+				retireReason = persistentWorkerStopReasonFileQuota
+			}
+		}
 		if lease != nil {
 			lease.Release()
 		}
 		if retire || session.workspace.context.Err() != nil {
 			session.retiring = true
 			if !cleanupFailed {
-				if err := session.retireWithTimeout(ctx, persistentWorkerStopReasonFailed); err != nil {
-					attachErrorToExecuteResponse(response, err)
+				if err := session.retireWithTimeout(ctx, retireReason); err != nil {
+					if status.ErrorProto(response.Status) != nil {
+						attachErrorToExecuteResponse(response, err)
+					} else {
+						// The session remains unusable until
+						// stopping it succeeds. The results of
+						// this action are not affected.
+						log.Printf("Failed to stop persistent worker: %s", err)
+					}
 				}
 			}
 		}
@@ -282,6 +306,7 @@ func (executor *PersistentBuildExecutor) Execute(ctx context.Context, filePool p
 		}
 	} else {
 		retire = false
+		session.setMemorySize(runResponse.GetUnreclaimableMemorySizeBytes())
 	}
 	executionStateUpdates <- &remoteworker.CurrentState_Executing{
 		ActionDigest: request.ActionDigest,

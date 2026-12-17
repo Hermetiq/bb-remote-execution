@@ -38,6 +38,15 @@ var (
 	persistentWorkerProcessesBusy = persistentWorkerProcesses.WithLabelValues("Busy")
 	persistentWorkerProcessesIdle = persistentWorkerProcesses.WithLabelValues("Idle")
 
+	persistentWorkerMemorySizeBytes = prometheus.NewGauge(
+		prometheus.GaugeOpts{
+			Namespace: "buildbarn",
+			Subsystem: "builder",
+			Name:      "persistent_worker_memory_size_bytes",
+			Help:      "Amount of memory used by persistent worker processes when they last completed an action, in bytes.",
+		},
+	)
+
 	persistentWorkerProcessesStoppedTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Namespace: "buildbarn",
@@ -62,6 +71,11 @@ const (
 	// way that the process can't be used again. This includes actions that
 	// were canceled or timed out.
 	persistentWorkerStopReasonFailed persistentWorkerStopReason = "Failed"
+	// Files that the process left behind used up too much of the quota that
+	// is available to actions.
+	persistentWorkerStopReasonFileQuota persistentWorkerStopReason = "FileQuota"
+	// Persistent workers collectively used too much memory.
+	persistentWorkerStopReasonMemoryLimit persistentWorkerStopReason = "MemoryLimit"
 	// bb_worker is shutting down.
 	persistentWorkerStopReasonShutdown persistentWorkerStopReason = "Shutdown"
 )
@@ -70,11 +84,14 @@ func registerPersistentWorkerPrometheusMetrics() {
 	persistentWorkerPrometheusMetrics.Do(func() {
 		prometheus.MustRegister(persistentWorkerActionsTotal)
 		prometheus.MustRegister(persistentWorkerProcesses)
+		prometheus.MustRegister(persistentWorkerMemorySizeBytes)
 		prometheus.MustRegister(persistentWorkerProcessesStoppedTotal)
 		for _, reason := range []persistentWorkerStopReason{
 			persistentWorkerStopReasonEvicted,
 			persistentWorkerStopReasonExited,
 			persistentWorkerStopReasonFailed,
+			persistentWorkerStopReasonFileQuota,
+			persistentWorkerStopReasonMemoryLimit,
 			persistentWorkerStopReasonShutdown,
 		} {
 			persistentWorkerProcessesStoppedTotal.WithLabelValues(string(reason))

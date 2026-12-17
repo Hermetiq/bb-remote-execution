@@ -104,7 +104,7 @@ func TestPersistentBuildExecutorGRPCRoundTrip(test *testing.T) {
 	buildDirectory := builder.NewNaiveBuildDirectory(directory, directoryFetcher, re_cas.NewCASFileFetcher(readInfo), semaphore.NewWeighted(4), blobUploader)
 	var nextID atomic.Uint64
 	buildDirectoryCreator := builder.NewSharedBuildDirectoryCreator(builder.NewRootBuildDirectoryCreator(buildDirectory), &nextID, false)
-	sessionPool := builder.NewPersistentWorkerSessionPool(ctx, builder.NewPersistentRunnerClient(connection), clock.SystemClock, time.Second,
+	sessionPool := builder.NewPersistentWorkerSessionPool(ctx, builder.NewPersistentRunnerClient(connection), clock.SystemClock, time.Second, 0,
 		[]builder.PersistentWorkerSessionResources{{
 			BuildDirectoryCreator: buildDirectoryCreator,
 			ReadInfo:              readInfo,

@@ -508,13 +508,15 @@ func main() {
 						&sharedBuildDirectoryNextParallelActionID,
 						buildDirectoryConfiguration.ForceUnstableBuildDirectoryNames,
 					)
+					executionFilePool := pool.NewQuotaEnforcingFilePool(filePool, runnerConfiguration.MaximumFilePoolFileCount, runnerConfiguration.MaximumFilePoolSizeBytes)
 					return builder.PersistentWorkerSessionResources{
-						BuildDirectoryCreator: buildDirectoryCreator,
-						ReadInfo:              localReadInfo,
-						BlobUploader:          blobUploader,
-						Flush:                 blobUploaderFlusher,
-						FilePool:              pool.NewQuotaEnforcingFilePool(filePool, runnerConfiguration.MaximumFilePoolFileCount, runnerConfiguration.MaximumFilePoolSizeBytes),
-						Clock:                 executionTimeoutClock,
+						BuildDirectoryCreator:  buildDirectoryCreator,
+						ReadInfo:               localReadInfo,
+						BlobUploader:           blobUploader,
+						Flush:                  blobUploaderFlusher,
+						FilePool:               executionFilePool,
+						GetFilePoolUtilization: executionFilePool.GetUtilization,
+						Clock:                  executionTimeoutClock,
 					}
 				}
 
@@ -540,14 +542,15 @@ func main() {
 						builder.NewPersistentRunnerClient(runnerConnection),
 						clock.SystemClock,
 						persistentWorkerSessionCleanupTimeout,
+						runnerConfiguration.MaximumPersistentWorkersMemorySizeBytes,
 						sessionResources,
 					)
 					dependenciesGroup.Go(func(ctx context.Context, siblingsGroup, dependenciesGroup program.Group) error {
 						persistentWorkerSessionPool.KeepLeasesAlive(ctx)
 						return nil
 					})
-				} else if runnerConfiguration.MaximumPersistentWorkers != 0 {
-					return status.Error(codes.InvalidArgument, "Maximum number of persistent workers is set, but persistent workers are not enabled")
+				} else if runnerConfiguration.MaximumPersistentWorkers != 0 || runnerConfiguration.MaximumPersistentWorkerInputFiles != 0 || runnerConfiguration.MaximumPersistentWorkersMemorySizeBytes != 0 {
+					return status.Error(codes.InvalidArgument, "Limits on persistent workers are set, but persistent workers are not enabled")
 				}
 
 				for threadID := uint64(0); threadID < runnerConfiguration.Concurrency; threadID++ {

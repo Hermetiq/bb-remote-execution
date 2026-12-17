@@ -143,15 +143,28 @@ func sumPersistentWorkerProcessStats(processes map[int]*persistentWorkerProcessS
 	return total
 }
 
+// getUnreclaimableMemorySizeBytes returns how much memory would become
+// available by terminating a process, using the fields returned by
+// readProcessStatusSizes(). Memory that is backed by files is excluded, as
+// the kernel can reclaim it while the process is running.
+func getUnreclaimableMemorySizeBytes(sizes map[string]int64) int64 {
+	if anonymous, ok := sizes["RssAnon"]; ok {
+		return anonymous + sizes["RssShmem"]
+	}
+	// Not all implementations of /proc provide a breakdown.
+	return sizes["VmRSS"]
+}
+
 // measurePersistentWorkerResourceUsage starts measuring the resources used
 // by a persistent worker process and its children. The function that is
-// returned yields the usage since the call, or nil if it could not be
-// determined. Because a worker handles a single request at a time, this is
-// the usage of one request.
-func measurePersistentWorkerResourceUsage(processID int) func() *resourceusage.POSIXResourceUsage {
+// returned yields the usage since the call, and the amount of memory that is
+// in use at that point. The former is nil and the latter is zero if it could
+// not be determined. Because a worker handles a single request at a time,
+// the usage is that of one request.
+func measurePersistentWorkerResourceUsage(processID int) func() (*resourceusage.POSIXResourceUsage, int64) {
 	processesBefore, err := readPersistentWorkerProcessGroup(processID)
 	if err != nil {
-		return func() *resourceusage.POSIXResourceUsage { return nil }
+		return func() (*resourceusage.POSIXResourceUsage, int64) { return nil, 0 }
 	}
 	// Writing 5 resets the peak resident set size, so that it doesn't
 	// include previous requests. See proc_pid_clear_refs(5).
@@ -161,10 +174,10 @@ func measurePersistentWorkerResourceUsage(processID int) func() *resourceusage.P
 			peakResetFailed[processID] = struct{}{}
 		}
 	}
-	return func() *resourceusage.POSIXResourceUsage {
+	return func() (*resourceusage.POSIXResourceUsage, int64) {
 		processesAfter, err := readPersistentWorkerProcessGroup(processID)
 		if err != nil {
-			return nil
+			return nil, 0
 		}
 		// Usage of children that exit is added to that of their
 		// parent. It is only lost if the parent exited first.
@@ -176,13 +189,17 @@ func measurePersistentWorkerResourceUsage(processID int) func() *resourceusage.P
 			PageReclaims: max(0, after.minorFaults-before.minorFaults),
 			PageFaults:   max(0, after.majorFaults-before.majorFaults),
 		}
-		// Report the size of the largest process, as is the case for
-		// the resource usage of ordinary actions.
+		var memorySizeBytes int64
 		for processID := range processesAfter {
+			sizes := readProcessStatusSizes(processID)
+			memorySizeBytes += getUnreclaimableMemorySizeBytes(sizes)
 			if _, ok := peakResetFailed[processID]; !ok {
-				usage.MaximumResidentSetSize = max(usage.MaximumResidentSetSize, readProcessStatusSizes(processID)["VmHWM"])
+				// Report the size of the largest process, as is
+				// the case for the resource usage of ordinary
+				// actions.
+				usage.MaximumResidentSetSize = max(usage.MaximumResidentSetSize, sizes["VmHWM"])
 			}
 		}
-		return usage
+		return usage, memorySizeBytes
 	}
 }
