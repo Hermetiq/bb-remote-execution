@@ -51,9 +51,22 @@ can't be moved or reused: a failed step can be retried, but a different commit
 needs a new version. Use `vX.Y.Z-NNN`, such as `v1.2.0-001`, for test images that
 are published before version `X.Y.Z` is final. They are public and signed as well.
 
-Upstream's GitHub Actions workflows in `.github/` publish to
-`ghcr.io/buildbarn` and tag releases. They can't publish from this fork, so
-GitHub Actions should stay disabled for this repository.
+Upstream's GitHub Actions workflows in `.github/` also publish images and tag
+releases. Those steps are skipped in this fork; Buildkite publishes our images.
+
+## Tests
+
+| | Pull requests | Merges to `main` |
+|---|---|---|
+| Buildkite | Linux amd64 | Linux amd64 |
+| GitHub Actions, tests | Linux amd64, Windows | Linux amd64, amd64-v3, 386, arm and arm64, macOS amd64 and arm64, FreeBSD, Windows |
+| GitHub Actions, compile only | Linux arm64 | |
+
+The workflows are generated. Change `tools/github_workflows/github_workflows.jsonnet`
+and run `bazel run //:generate_workflows`.
+
+GitHub has no FreeBSD machines. The tests for it are cross-compiled and run in a
+virtual machine; see `tools/package_test.sh`.
 
 ## One-time setup
 
@@ -67,7 +80,7 @@ GitHub Actions should stay disabled for this repository.
 3. Create the Buildkite pipeline with the slug `bb-remote-execution` for
    `git@github.com:Hermetiq/bb-remote-execution.git`, with the usual
    `buildkite-agent pipeline upload` step.
-4. Disable GitHub Actions for the fork.
+4. Keep GitHub Actions enabled for the fork.
 
 ## Syncing with upstream
 

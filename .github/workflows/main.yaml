@@ -127,106 +127,106 @@
                }
             },
             {
-               "if": "matrix.host.cross_compile || matrix.host.platform_name == 'linux_arm64'",
-               "name": "linux_arm64: build${{ matrix.host.platform_name == 'linux_arm64' && ' and test' || '' }}",
-               "run": "bazel ${{ matrix.host.platform_name == 'linux_arm64' && 'test --test_output=errors' || 'build --@bazel_tools//tools/test:incompatible_use_default_test_toolchain=False' }} --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_arm64 //..."
+               "if": "matrix.host.cross_compile || matrix.host.platform_name == 'linux_386'",
+               "name": "linux_386: build${{ matrix.host.platform_name == 'linux_amd64' && ' and test' || '' }}",
+               "run": "bazel ${{ matrix.host.platform_name == 'linux_amd64' && 'test --test_output=errors' || 'build --@bazel_tools//tools/test:incompatible_use_default_test_toolchain=False' }} --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_386 //..."
             },
             {
                "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
-               "name": "linux_arm64: copy bb_noop_worker",
-               "run": "rm -f bb_noop_worker.linux_arm64 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_arm64 //cmd/bb_noop_worker $(pwd)/bb_noop_worker.linux_arm64"
+               "name": "linux_386: copy bb_noop_worker",
+               "run": "rm -f bb_noop_worker.linux_386 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_386 //cmd/bb_noop_worker $(pwd)/bb_noop_worker.linux_386"
             },
             {
                "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
-               "name": "linux_arm64: upload bb_noop_worker",
+               "name": "linux_386: upload bb_noop_worker",
                "uses": "actions/upload-artifact@v4",
                "with": {
-                  "name": "bb_noop_worker.linux_arm64",
-                  "path": "bb_noop_worker.linux_arm64"
+                  "name": "bb_noop_worker.linux_386",
+                  "path": "bb_noop_worker.linux_386"
                }
             },
             {
                "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
-               "name": "linux_arm64: copy bb_runner",
-               "run": "rm -f bb_runner.linux_arm64 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_arm64 //cmd/bb_runner $(pwd)/bb_runner.linux_arm64"
+               "name": "linux_386: copy bb_runner",
+               "run": "rm -f bb_runner.linux_386 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_386 //cmd/bb_runner $(pwd)/bb_runner.linux_386"
             },
             {
                "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
-               "name": "linux_arm64: upload bb_runner",
+               "name": "linux_386: upload bb_runner",
                "uses": "actions/upload-artifact@v4",
                "with": {
-                  "name": "bb_runner.linux_arm64",
-                  "path": "bb_runner.linux_arm64"
+                  "name": "bb_runner.linux_386",
+                  "path": "bb_runner.linux_386"
                }
             },
             {
                "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
-               "name": "linux_arm64: copy bb_scheduler",
-               "run": "rm -f bb_scheduler.linux_arm64 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_arm64 //cmd/bb_scheduler $(pwd)/bb_scheduler.linux_arm64"
+               "name": "linux_386: copy bb_scheduler",
+               "run": "rm -f bb_scheduler.linux_386 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_386 //cmd/bb_scheduler $(pwd)/bb_scheduler.linux_386"
             },
             {
                "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
-               "name": "linux_arm64: upload bb_scheduler",
+               "name": "linux_386: upload bb_scheduler",
                "uses": "actions/upload-artifact@v4",
                "with": {
-                  "name": "bb_scheduler.linux_arm64",
-                  "path": "bb_scheduler.linux_arm64"
+                  "name": "bb_scheduler.linux_386",
+                  "path": "bb_scheduler.linux_386"
                }
             },
             {
                "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
-               "name": "linux_arm64: copy bb_virtual_tmp",
-               "run": "rm -f bb_virtual_tmp.linux_arm64 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_arm64 //cmd/bb_virtual_tmp $(pwd)/bb_virtual_tmp.linux_arm64"
+               "name": "linux_386: copy bb_virtual_tmp",
+               "run": "rm -f bb_virtual_tmp.linux_386 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_386 //cmd/bb_virtual_tmp $(pwd)/bb_virtual_tmp.linux_386"
             },
             {
                "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
-               "name": "linux_arm64: upload bb_virtual_tmp",
+               "name": "linux_386: upload bb_virtual_tmp",
                "uses": "actions/upload-artifact@v4",
                "with": {
-                  "name": "bb_virtual_tmp.linux_arm64",
-                  "path": "bb_virtual_tmp.linux_arm64"
+                  "name": "bb_virtual_tmp.linux_386",
+                  "path": "bb_virtual_tmp.linux_386"
                }
             },
             {
                "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
-               "name": "linux_arm64: copy bb_worker",
-               "run": "rm -f bb_worker.linux_arm64 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_arm64 //cmd/bb_worker $(pwd)/bb_worker.linux_arm64"
+               "name": "linux_386: copy bb_worker",
+               "run": "rm -f bb_worker.linux_386 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_386 //cmd/bb_worker $(pwd)/bb_worker.linux_386"
             },
             {
                "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
-               "name": "linux_arm64: upload bb_worker",
+               "name": "linux_386: upload bb_worker",
                "uses": "actions/upload-artifact@v4",
                "with": {
-                  "name": "bb_worker.linux_arm64",
-                  "path": "bb_worker.linux_arm64"
+                  "name": "bb_worker.linux_386",
+                  "path": "bb_worker.linux_386"
                }
             },
             {
                "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
-               "name": "linux_arm64: copy fake_python",
-               "run": "rm -f fake_python.linux_arm64 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_arm64 //cmd/fake_python $(pwd)/fake_python.linux_arm64"
+               "name": "linux_386: copy fake_python",
+               "run": "rm -f fake_python.linux_386 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_386 //cmd/fake_python $(pwd)/fake_python.linux_386"
             },
             {
                "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
-               "name": "linux_arm64: upload fake_python",
+               "name": "linux_386: upload fake_python",
                "uses": "actions/upload-artifact@v4",
                "with": {
-                  "name": "fake_python.linux_arm64",
-                  "path": "fake_python.linux_arm64"
+                  "name": "fake_python.linux_386",
+                  "path": "fake_python.linux_386"
                }
             },
             {
                "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
-               "name": "linux_arm64: copy fake_xcrun",
-               "run": "rm -f fake_xcrun.linux_arm64 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_arm64 //cmd/fake_xcrun $(pwd)/fake_xcrun.linux_arm64"
+               "name": "linux_386: copy fake_xcrun",
+               "run": "rm -f fake_xcrun.linux_386 && bazel run --run_under cp --platforms=@com_github_buildbarn_bb_storage//tools/platforms:linux_386 //cmd/fake_xcrun $(pwd)/fake_xcrun.linux_386"
             },
             {
                "if": "matrix.host.upload && github.repository_owner == 'buildbarn'",
-               "name": "linux_arm64: upload fake_xcrun",
+               "name": "linux_386: upload fake_xcrun",
                "uses": "actions/upload-artifact@v4",
                "with": {
-                  "name": "fake_xcrun.linux_arm64",
-                  "path": "fake_xcrun.linux_arm64"
+                  "name": "fake_xcrun.linux_386",
+                  "path": "fake_xcrun.linux_386"
                }
             },
             {
@@ -382,6 +382,7 @@
             }
          ],
          "strategy": {
+            "fail-fast": false,
             "matrix": {
                "host": [
                   {
@@ -496,6 +497,97 @@
                }
             }
          ]
+      },
+      "test_freebsd": {
+         "name": "test freebsd_amd64",
+         "permissions": {
+            "contents": "read"
+         },
+         "runs-on": "ubuntu-latest",
+         "steps": [
+            {
+               "name": "Check out source code",
+               "uses": "actions/checkout@v4"
+            },
+            {
+               "name": "Installing Bazel",
+               "run": "v=$(cat .bazelversion) && curl -fL https://github.com/bazelbuild/bazel/releases/download/${v}/bazel-${v}-linux-x86_64 > ~/bazel && chmod +x ~/bazel && echo ~ >> ${GITHUB_PATH}",
+               "shell": "bash"
+            },
+            {
+               "name": "Build",
+               "run": "bazel build --@bazel_tools//tools/test:incompatible_use_default_test_toolchain=False --platforms=@com_github_buildbarn_bb_storage//tools/platforms:freebsd_amd64 //..."
+            },
+            {
+               "name": "Package tests",
+               "run": "bazel test --@bazel_tools//tools/test:incompatible_use_default_test_toolchain=False --platforms=@com_github_buildbarn_bb_storage//tools/platforms:freebsd_amd64 \\\n    --run_under=\"${PWD}/tools/package_test.sh ${PWD}/packaged-tests\" \\\n    --strategy=TestRunner=local --cache_test_results=no \\\n    $(bazel query 'kind(\"go_test rule\", //...) except attr(\"tags\", \"manual\", //...)')\n"
+            },
+            {
+               "name": "Run tests",
+               "uses": "vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915",
+               "with": {
+                  "copyback": false,
+                  "release": "15.2",
+                  "run": "sh tools/run_packaged_tests.sh \"${{ github.workspace }}/packaged-tests\""
+               }
+            }
+         ],
+         "timeout-minutes": 90
+      },
+      "test_other_platforms": {
+         "name": "test ${{ matrix.host.platform_name }}",
+         "permissions": {
+            "contents": "read"
+         },
+         "runs-on": "${{ matrix.host.os }}",
+         "steps": [
+            {
+               "name": "Check out source code",
+               "uses": "actions/checkout@v4"
+            },
+            {
+               "name": "Installing Bazel",
+               "run": "v=$(cat .bazelversion) && curl -fL https://github.com/bazelbuild/bazel/releases/download/${v}/bazel-${v}-${{ matrix.host.bazel_platform }} > ~/bazel && chmod +x ~/bazel && echo ~ >> ${GITHUB_PATH}",
+               "shell": "bash"
+            },
+            {
+               "name": "Build and test",
+               "run": "bazel test --test_output=errors --@bazel_tools//tools/test:incompatible_use_default_test_toolchain=False --platforms=@com_github_buildbarn_bb_storage//tools/platforms:${{ matrix.host.platform_name }} //..."
+            }
+         ],
+         "strategy": {
+            "fail-fast": false,
+            "matrix": {
+               "host": [
+                  {
+                     "bazel_platform": "linux-x86_64",
+                     "os": "ubuntu-latest",
+                     "platform_name": "linux_amd64_v3"
+                  },
+                  {
+                     "bazel_platform": "linux-arm64",
+                     "os": "ubuntu-24.04-arm",
+                     "platform_name": "linux_arm"
+                  },
+                  {
+                     "bazel_platform": "linux-arm64",
+                     "os": "ubuntu-24.04-arm",
+                     "platform_name": "linux_arm64"
+                  },
+                  {
+                     "bazel_platform": "darwin-arm64",
+                     "os": "macos-latest",
+                     "platform_name": "darwin_arm64"
+                  },
+                  {
+                     "bazel_platform": "darwin-x86_64",
+                     "os": "macos-15-intel",
+                     "platform_name": "darwin_amd64"
+                  }
+               ]
+            }
+         },
+         "timeout-minutes": 90
       }
    },
    "name": "main",
