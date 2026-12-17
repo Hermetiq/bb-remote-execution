@@ -447,6 +447,12 @@ message RunnerConfiguration {
   // Whether the runner accepts persistent worker requests.
   // See https://bazel.build/remote/creating
   //
+  // Persistent workers are only used if Bazel is invoked with
+  // --experimental_remote_mark_tool_inputs. This causes a platform property
+  // named "persistentWorkerKey" to be added to actions. The scheduler needs
+  // to be configured to ignore this property when selecting workers, for
+  // example by using the 'stripping' platform key extractor.
+  //
   // Persistent workers must use the protobuf worker protocol. Bazel does not
   // tell remote execution services when a rule requires the JSON protocol.
   // Targets using such rules need to set the execution property

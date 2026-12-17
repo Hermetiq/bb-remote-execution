@@ -15,7 +15,7 @@ import (
 func TestCorrelatedInvocationsIDInvocationKeyExtractor(t *testing.T) {
 	ctx := context.Background()
 
-	key, err := invocation.CorrelatedInvocationsIDKeyExtractor.ExtractKey(ctx, &remoteexecution.RequestMetadata{
+	key, err := invocation.CorrelatedInvocationsIDKeyExtractor.ExtractKey(ctx, &remoteexecution.Action{}, &remoteexecution.RequestMetadata{
 		ToolDetails: &remoteexecution.ToolDetails{
 			ToolName:    "bazel",
 			ToolVersion: "4.2.1",

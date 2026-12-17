@@ -15,7 +15,7 @@ import (
 func TestToolInvocationIDInvocationKeyExtractor(t *testing.T) {
 	ctx := context.Background()
 
-	key, err := invocation.ToolInvocationIDKeyExtractor.ExtractKey(ctx, &remoteexecution.RequestMetadata{
+	key, err := invocation.ToolInvocationIDKeyExtractor.ExtractKey(ctx, &remoteexecution.Action{}, &remoteexecution.RequestMetadata{
 		ToolDetails: &remoteexecution.ToolDetails{
 			ToolName:    "bazel",
 			ToolVersion: "4.2.1",

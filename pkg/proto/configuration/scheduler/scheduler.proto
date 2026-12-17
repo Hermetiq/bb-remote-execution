@@ -105,6 +105,15 @@ message RemoteActionRouterConfiguration {
   InitialSizeClassAnalyzerConfiguration initial_size_class_analyzer = 2;
 }
 
+message StrippingPlatformKeyExtractorConfiguration {
+  // The names of platform properties to ignore.
+  repeated string property_names = 1;
+
+  // The method that is used to extract platform properties from the action,
+  // after removing the ones listed above.
+  PlatformKeyExtractorConfiguration base = 2;
+}
+
 message PlatformKeyExtractorConfiguration {
   oneof kind {
     // Attempt to extract platform properties from the REv2 Action
@@ -120,6 +129,31 @@ message PlatformKeyExtractorConfiguration {
     // out, and best effort support is provided by directing requests to
     // workers of a newer similar platform.
     build.bazel.remote.execution.v2.Platform static = 3;
+
+    // Ignore platform properties having certain names when determining
+    // which workers are capable of running an action. Workers still receive
+    // these properties as part of the action.
+    //
+    // This option should be used if clients use persistent workers (i.e.,
+    // Bazel is invoked with --experimental_remote_mark_tool_inputs). Bazel
+    // then sets the property "persistentWorkerKey" to a hash of the tool
+    // that is used by the action. Because workers don't announce such a
+    // property, these actions would otherwise fail, due to there being no
+    // workers with the same platform properties:
+    //
+    //     platformKeyExtractor: {
+    //       stripping: {
+    //         propertyNames: [
+    //           'persistentWorkerKey',
+    //           'persistentWorkerProtocol',
+    //         ],
+    //         base: { action: {} },
+    //       },
+    //     }
+    //
+    // Workers on which persistent workers are not enabled are able to
+    // execute such actions as well. They start the tool for every action.
+    StrippingPlatformKeyExtractorConfiguration stripping = 4;
   }
 
   // Was 'action_and_command', which caused it to extract platform
@@ -152,6 +186,37 @@ message InvocationKeyExtractorConfiguration {
     // as the invocation key. This causes all actions belonging to the
     // same user to be grouped together.
     google.protobuf.Empty authentication_metadata = 4;
+
+    // Use the value of the platform property with the provided name as the
+    // invocation key. Actions without this property are grouped together.
+    //
+    // By setting this to "persistentWorkerKey", actions that use the same
+    // tool are preferably assigned to a worker that has most recently used
+    // it. This increases the probability that a persistent worker for that
+    // tool is already running.
+    //
+    // When combined with other invocation key extractors, the order is of
+    // importance:
+    //
+    // - If placed after 'tool_invocation_id', workers are still divided
+    //   fairly between builds. Workers are only selected based on the tool
+    //   they used most recently if this was part of the same build.
+    // - If placed before 'tool_invocation_id', workers are also selected
+    //   based on tools that were used by other builds. However, workers are
+    //   then first divided fairly between tools. This is only advised for
+    //   workers that are dedicated to actions using persistent workers.
+    //
+    // The above only applies if there are idle workers. If actions are
+    // queued, workers select actions from the group that has the fewest
+    // actions running. worker_invocation_stickiness_limits should therefore
+    // be set as well, so that workers prefer the group of their previous
+    // action if there are multiple of those. Limits at deeper levels only
+    // apply if the worker also sticks to the same group at all preceding
+    // levels. For example, if this extractor is placed after
+    // 'tool_invocation_id':
+    //
+    //     workerInvocationStickinessLimits: ['300s', '300s']
+    string platform_property_name = 5;
   }
 }
 
