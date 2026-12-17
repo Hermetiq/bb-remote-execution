@@ -5,7 +5,11 @@ load("@rules_go//go:def.bzl", "go_binary")
 go_binary(
     name = "fake_worker",
     testonly = True,
-    srcs = ["main.go"],
+    srcs = [
+        "cpu_time_unix.go",
+        "cpu_time_windows.go",
+        "main.go",
+    ],
     visibility = [
         "//cmd/bb_runner:__pkg__",
         "//pkg/builder:__pkg__",
