@@ -866,16 +866,20 @@ func TestPoolBackedFileAllocatorAppendOutputPathPersistencyDirectoryNodeConcurre
 	}()
 
 	const iterations = 200
-	var wg sync.WaitGroup
+	var mutators, reader sync.WaitGroup
 	var fileNodesAppended atomic.Int64
+	var mutatorsDone atomic.Bool
 
 	// Reader: repeatedly dispatch the persistency append operation.
 	// This is the operation executed by bb_clientd's FinalizeBuild
 	// walk while FUSE/NFS handlers may mutate the file concurrently.
-	wg.Add(1)
+	// Keep doing this for as long as the file is being mutated. If this
+	// were to use a fixed number of iterations, it could complete
+	// before the digest is computed for the first time.
+	reader.Add(1)
 	go func() {
-		defer wg.Done()
-		for i := 0; i < iterations; i++ {
+		defer reader.Done()
+		for !mutatorsDone.Load() || fileNodesAppended.Load() == 0 {
 			var directory outputpathpersistency.Directory
 			pAppend := virtual.ApplyAppendOutputPathPersistencyDirectoryNode{
 				Directory: &directory,
@@ -892,9 +896,9 @@ func TestPoolBackedFileAllocatorAppendOutputPathPersistencyDirectoryNodeConcurre
 	// (VirtualWrite) and toggling the executable bit
 	// (VirtualSetAttributes with permissions). Both mutate fields the
 	// persistency path reads.
-	wg.Add(1)
+	mutators.Add(1)
 	go func() {
-		defer wg.Done()
+		defer mutators.Done()
 		for i := 0; i < iterations; i++ {
 			if i%2 == 0 {
 				if _, status := f.VirtualWrite(ctx, []byte("Hello"), 0); status != virtual.StatusOK {
@@ -918,9 +922,9 @@ func TestPoolBackedFileAllocatorAppendOutputPathPersistencyDirectoryNodeConcurre
 	// Digest computer: periodically recompute and cache the digest so
 	// that the reader continues to observe a non-BadDigest value and
 	// exercises the FileNode append path.
-	wg.Add(1)
+	mutators.Add(1)
 	go func() {
-		defer wg.Done()
+		defer mutators.Done()
 		for i := 0; i < iterations; i++ {
 			p := virtual.ApplyGetBazelOutputServiceStat{DigestFunction: &digestFunction}
 			f.VirtualApply(&p)
@@ -931,10 +935,15 @@ func TestPoolBackedFileAllocatorAppendOutputPathPersistencyDirectoryNodeConcurre
 		}
 	}()
 
-	wg.Wait()
+	mutators.Wait()
 
-	// The reader must have entered the FileNode append path at least
-	// once; otherwise the test would not actually exercise the
-	// racy code.
-	require.Greater(t, fileNodesAppended.Load(), int64(0), "Persistency append path was never exercised")
+	// The reader must enter the FileNode append path at least once;
+	// otherwise the test would not actually exercise the racy code. The
+	// last mutation may have invalidated the digest. Compute it once
+	// more, so that the reader is guaranteed to get there.
+	p := virtual.ApplyGetBazelOutputServiceStat{DigestFunction: &digestFunction}
+	f.VirtualApply(&p)
+	require.NoError(t, p.Err)
+	mutatorsDone.Store(true)
+	reader.Wait()
 }
