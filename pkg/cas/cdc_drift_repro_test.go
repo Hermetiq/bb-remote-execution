@@ -143,6 +143,22 @@ func (f *staticErrorMappingFetcher) FetchChunkMapping(_ context.Context, _ diges
 	return chunk.Mapping{}, f.err
 }
 
+// trivialRefusingMappingFetcher is a chunk.MappingFetcher that behaves
+// like a gRPC client of bb_storage. If the server's CDC parameters
+// indicate that a blob is stored as a single chunk, the server returns
+// Unimplemented without checking whether the blob exists.
+type trivialRefusingMappingFetcher struct {
+	chunk.MappingFetcher
+	serverParams *remoteexecution.RepMaxCdcParams
+}
+
+func (f *trivialRefusingMappingFetcher) FetchChunkMapping(ctx context.Context, d digest.Digest) (chunk.Mapping, error) {
+	if bb_cas.IsSingleChunk(f.serverParams, d) {
+		return chunk.Mapping{}, status.Error(codes.Unimplemented, "This server does not implement trivial GetChunkMappings")
+	}
+	return f.MappingFetcher.FetchChunkMapping(ctx, d)
+}
+
 func makeData(size, seed int) []byte {
 	data := make([]byte, size)
 	rng := rand.New(rand.NewSource(int64(seed)))
@@ -399,4 +415,71 @@ func TestCdcFallbackDoesNotMaskNonNotFoundErrors(t *testing.T) {
 	})
 	_, err = streamReader.ReadStream(ctx, d)
 	require.Equal(t, codes.Unavailable, status.Code(err))
+}
+
+// TestCdcReadsFromServerRefusingTrivialChunkMappings verifies that the
+// read entry points don't return the Unimplemented error that bb_storage
+// yields for chunk mappings of single chunk blobs. Callers only ask for
+// a blob to be uploaded again if it is reported as NotFound.
+func TestCdcReadsFromServerRefusingTrivialChunkMappings(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name         string
+		clientParams *remoteexecution.RepMaxCdcParams
+		present      bool
+		wantCode     codes.Code
+	}{
+		{name: "Absent", clientParams: largeParams, wantCode: codes.NotFound},
+		{name: "AbsentWithDrift", clientParams: smallParams, wantCode: codes.NotFound},
+		{name: "PresentWithDrift", clientParams: smallParams, present: true, wantCode: codes.OK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := makeData(5000, 5000)
+			d := computeBlobDigest(t, data)
+			chunkStorage := newInMemoryBlobAccess[*chunk.Chunk]()
+			if tc.present {
+				require.NoError(t, chunkStorage.Put(ctx, d, chunk.NewChunk(append([]byte(nil), data...))))
+			}
+			chunkBytesReader := bb_cas.NewChunkBytesReader(chunkStorage)
+			chunkMappingFetcher := &trivialRefusingMappingFetcher{
+				MappingFetcher: blobstore.NewBlobAccessMappingFetcher(newInMemoryBlobAccess[chunk.Mapping]()),
+				serverParams:   largeParams,
+			}
+			check := func(name string, got []byte, err error) {
+				require.Equal(t, tc.wantCode, status.Code(err), "%s: %v", name, err)
+				if tc.present {
+					require.Equal(t, data, got, name)
+				}
+			}
+
+			got, err := bb_cas.GetBytes(ctx, chunkBytesReader, chunkMappingFetcher, tc.clientParams, d, int64(len(data)))
+			check("GetBytes", got, err)
+
+			r, err := bb_cas.GetReader(ctx, chunkBytesReader, chunkMappingFetcher, tc.clientParams, d, 0)
+			got = nil
+			if err == nil {
+				got, err = io.ReadAll(r)
+			}
+			check("GetReader", got, err)
+
+			var buf bytes.Buffer
+			err = bb_cas.IntoWriter(ctx, chunkBytesReader, chunkMappingFetcher, tc.clientParams, d, 0, &buf)
+			check("IntoWriter", buf.Bytes(), err)
+
+			got = make([]byte, len(data))
+			_, err = bb_cas.ReadBlobAt(ctx, chunkBytesReader, chunkMappingFetcher, tc.clientParams, d, got, 0)
+			check("ReadBlobAt", got, err)
+
+			r, err = bb_cas.NewStorageBackedStreamReader(bb_cas.ReadInfo{
+				ChunkBytesReader:     chunkBytesReader,
+				ChunkMappingFetcher:  chunkMappingFetcher,
+				CDCParametersFetcher: &swappableCDCParametersFetcher{params: tc.clientParams},
+			}).ReadStream(ctx, d)
+			got = nil
+			if err == nil {
+				got, err = io.ReadAll(r)
+			}
+			check("ReadStream", got, err)
+		})
+	}
 }

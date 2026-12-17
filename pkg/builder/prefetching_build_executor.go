@@ -252,7 +252,7 @@ func (dp *directoryPrefetcher) prefetchFile(ctx context.Context, d digest.Digest
 		if err == nil || status.Code(err) != codes.NotFound {
 			return re_cas.FailedPreconditionOnMissingBlob(d, err)
 		}
-		mapping, mappingErr := dp.readInfo.ChunkMappingFetcher.FetchChunkMapping(ctx, d)
+		mapping, mappingErr := cas.FetchChunkMapping(ctx, dp.readInfo.ChunkMappingFetcher, d)
 		if mappingErr == nil {
 			return re_cas.FailedPreconditionOnMissingBlob(d, dp.prefetchChunks(ctx, d, mapping))
 		}
@@ -261,7 +261,7 @@ func (dp *directoryPrefetcher) prefetchFile(ctx context.Context, d digest.Digest
 		}
 		return re_cas.FailedPreconditionOnMissingBlob(d, err)
 	}
-	mapping, mappingErr := dp.readInfo.ChunkMappingFetcher.FetchChunkMapping(ctx, d)
+	mapping, mappingErr := cas.FetchChunkMapping(ctx, dp.readInfo.ChunkMappingFetcher, d)
 	if mappingErr == nil {
 		return re_cas.FailedPreconditionOnMissingBlob(d, dp.prefetchChunks(ctx, d, mapping))
 	}
