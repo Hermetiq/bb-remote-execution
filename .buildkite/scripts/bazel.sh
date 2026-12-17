@@ -12,7 +12,7 @@
 # made available to Bazel, so that image pushes can authenticate.
 set -euo pipefail
 
-GO_IMAGE="${CI_GO_IMAGE:-us-docker.pkg.dev/hermetiq-cloud/hermetiq-public/ci-go:go1.27.4-golangci2.14.0-36c1163}"
+GO_IMAGE="${CI_GO_IMAGE:-us-docker.pkg.dev/hermetiq-cloud/hermetiq-public/ci-go:go1.27.5-golangci2.14.0-6003726}"
 REPO_ROOT="$(pwd)"
 CACHE_ROOT="${REPO_ROOT}/.bkcache"
 mkdir -p "${CACHE_ROOT}"
