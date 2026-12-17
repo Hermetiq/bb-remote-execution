@@ -185,10 +185,6 @@ func (executor *PersistentBuildExecutor) Execute(ctx context.Context, filePool p
 		attachErrorToExecuteResponse(response, err)
 		return response
 	}
-	if prepared == nil {
-		persistentWorkerActionsNoToolInputs.Inc()
-		return executor.ordinary.Execute(ctx, filePool, monitor, digestFunction, request, executionStateUpdates)
-	}
 	outputHierarchy, err := NewOutputHierarchy(command)
 	if err != nil {
 		attachErrorToExecuteResponse(response, err)
@@ -272,7 +268,11 @@ func (executor *PersistentBuildExecutor) Execute(ctx context.Context, filePool p
 			FetchingInputs: &emptypb.Empty{},
 		},
 	}
-	lease, err = session.workspace.Prepare(ctx, inputRootDigest, outputHierarchy)
+	if len(prepared.toolInputPaths) > 0 {
+		lease, err = session.workspace.Prepare(ctx, inputRootDigest, outputHierarchy)
+	} else {
+		lease, err = session.workspace.PrepareWithUnmarkedTools(ctx, inputRootDigest, inputs, outputHierarchy)
+	}
 	if err != nil {
 		attachErrorToExecuteResponse(response, err)
 		return response

@@ -2,9 +2,11 @@ package builder_test
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"sync/atomic"
 	"testing"
@@ -242,6 +244,75 @@ func TestPersistentWorkerWorkspaceRetainsToolFiles(test *testing.T) {
 		require.Equal(test, "second", string(contents))
 	}
 	require.NoFileExists(test, stalePath)
+}
+
+func TestPersistentWorkerWorkspaceUnmarkedTools(test *testing.T) {
+	storage := newPersistentWorkspaceTestStorage(test)
+	rootDirectory, nativePath := storage.newNativeRoot()
+	var nextID atomic.Uint64
+	creator := builder.NewSharedBuildDirectoryCreator(builder.NewRootBuildDirectoryCreator(rootDirectory), &nextID, false)
+	workspace, err := builder.NewPersistentWorkerWorkspace(context.Background(), creator, pool.EmptyFilePool, "", nil, nil)
+	require.NoError(test, err)
+	defer func() {
+		require.NoError(test, workspace.Close(context.Background(), func(context.Context) error { return nil }))
+	}()
+	rootPath := filepath.Join(nativePath, workspace.GetBuildDirectoryPath().GetUNIXString(), "root")
+	outputs := persistentWorkspaceTestOutputs(test, "")
+
+	// Every action has the same compiler, while the other files differ.
+	var compilerInfo os.FileInfo
+	for actionIndex, files := range []map[string]string{
+		{"compiler": "tool", "source": "first", "removed": "contents", "executable": "contents"},
+		{"compiler": "tool", "source": "second", "added": "contents", "executable": "contents"},
+		{"compiler": "tool", "source": "second"},
+		{"compiler": "tool", "source": "third", "removed": "contents"},
+	} {
+		inputs := map[string]*remoteexecution.FileNode{}
+		directory := &remoteexecution.Directory{}
+		for _, name := range slices.Sorted(maps.Keys(files)) {
+			file := &remoteexecution.FileNode{
+				Name:   name,
+				Digest: storage.addBytes([]byte(files[name])).GetProto(),
+				// Contents that don't change, but a mode that does.
+				IsExecutable: name == "compiler" || (name == "executable" && actionIndex == 1),
+			}
+			inputs[name] = file
+			directory.Files = append(directory.Files, file)
+		}
+		lease, err := workspace.PrepareWithUnmarkedTools(context.Background(), storage.addDirectory(directory), inputs, outputs)
+		require.NoError(test, err)
+
+		// Exactly the files of this action should be present.
+		entries, err := os.ReadDir(rootPath)
+		require.NoError(test, err)
+		actual := map[string]string{}
+		for _, entry := range entries {
+			if entry.Name() == "out" {
+				continue
+			}
+			contents, err := os.ReadFile(filepath.Join(rootPath, entry.Name()))
+			require.NoError(test, err)
+			actual[entry.Name()] = string(contents)
+			info, err := entry.Info()
+			require.NoError(test, err)
+			require.Equal(test, inputs[entry.Name()].IsExecutable, info.Mode()&0o100 != 0)
+		}
+		require.Equal(test, files, actual)
+
+		// The compiler must not be replaced, as it's still running.
+		info, err := os.Stat(filepath.Join(rootPath, "compiler"))
+		require.NoError(test, err)
+		if compilerInfo != nil {
+			require.True(test, os.SameFile(compilerInfo, info))
+		}
+		compilerInfo = info
+
+		// Outputs must not remain present while the compiler is idle.
+		require.NoError(test, os.WriteFile(filepath.Join(rootPath, "out", "result"), []byte("output"), 0o666))
+		require.NoError(test, lease.Clean())
+		require.NoDirExists(test, filepath.Join(rootPath, "out"))
+		lease.Release()
+	}
 }
 
 func TestPersistentWorkerWorkspaceToolFileReplaced(test *testing.T) {
