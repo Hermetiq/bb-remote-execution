@@ -13,7 +13,16 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-func readPersistentWorkerInputs(ctx context.Context, fetcher cas.DirectoryFetcher, rootDigest digest.Digest) (map[string]*remoteexecution.FileNode, error) {
+// errTooManyPersistentWorkerInputs is returned by
+// readPersistentWorkerInputs() if the input root contains more files than
+// permitted.
+var errTooManyPersistentWorkerInputs = status.Error(codes.ResourceExhausted, "Input root contains too many files to be processed by a persistent worker")
+
+// readPersistentWorkerInputs obtains the list of files in the input root,
+// which needs to be provided to the worker as part of every request. The
+// list must be complete, as workers use it to determine which of their
+// cached state is still valid.
+func readPersistentWorkerInputs(ctx context.Context, fetcher cas.DirectoryFetcher, rootDigest digest.Digest, maximumFileCount uint64) (map[string]*remoteexecution.FileNode, error) {
 	inputs := map[string]*remoteexecution.FileNode{}
 	activeDirectories := map[digest.Digest]struct{}{}
 	var visit func(digest.Digest, *path.Trace) error
@@ -52,6 +61,9 @@ func readPersistentWorkerInputs(ctx context.Context, fetcher cas.DirectoryFetche
 			}
 			if _, err := rootDigest.GetDigestFunction().NewDigestFromProto(file.GetDigest()); err != nil {
 				return util.StatusWrapf(err, "Invalid digest for input %q", filePath.GetUNIXString())
+			}
+			if uint64(len(inputs)) >= maximumFileCount {
+				return errTooManyPersistentWorkerInputs
 			}
 			inputs[filePath.GetUNIXString()] = file
 		}

@@ -55,6 +55,12 @@ import (
 // Thirty seconds is an operational grace period, not a worker protocol timeout.
 const persistentWorkerSessionCleanupTimeout = 30 * time.Second
 
+// defaultMaximumPersistentWorkerInputFiles is the maximum number of input
+// files of actions that are executed by persistent workers, if not specified
+// in the configuration file. It should be low enough for requests to fit in
+// the default maximum message size of bb_runner.
+const defaultMaximumPersistentWorkerInputFiles = 100000
+
 func main() {
 	program.RunMain(func(ctx context.Context, siblingsGroup, dependenciesGroup program.Group) error {
 		if len(os.Args) != 2 {
@@ -513,6 +519,10 @@ func main() {
 				}
 
 				var persistentWorkerSessionPool *builder.PersistentWorkerSessionPool
+				maximumPersistentWorkerInputFiles := runnerConfiguration.MaximumPersistentWorkerInputFiles
+				if maximumPersistentWorkerInputFiles == 0 {
+					maximumPersistentWorkerInputFiles = defaultMaximumPersistentWorkerInputFiles
+				}
 				if runnerConfiguration.EnablePersistentWorkers {
 					maximumPersistentWorkers := runnerConfiguration.MaximumPersistentWorkers
 					if maximumPersistentWorkers == 0 {
@@ -527,7 +537,7 @@ func main() {
 					}
 					persistentWorkerSessionPool = builder.NewPersistentWorkerSessionPool(
 						context.WithoutCancel(ctx),
-						runner_pb.NewPersistentRunnerClient(runnerConnection),
+						builder.NewPersistentRunnerClient(runnerConnection),
 						clock.SystemClock,
 						persistentWorkerSessionCleanupTimeout,
 						sessionResources,
@@ -596,6 +606,7 @@ func main() {
 							inputRootCharacterDevices,
 							runnerConfiguration.EnvironmentVariables,
 							configuration.ForceUploadTreesAndDirectories,
+							maximumPersistentWorkerInputFiles,
 						)
 						buildExecutor = persistentExecutor
 						cleanup = func() error {

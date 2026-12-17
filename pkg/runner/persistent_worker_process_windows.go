@@ -3,9 +3,17 @@ package runner
 import (
 	"errors"
 	"os"
+	"os/exec"
 
 	"golang.org/x/sys/windows"
 )
+
+// configurePersistentWorkerCommand does nothing on Windows. Children of a
+// worker are not killed along with it. Killing them requires the worker to
+// be placed in a job object.
+func configurePersistentWorkerCommand(command *exec.Cmd) {}
+
+func waitForPersistentWorkerChildren(process *os.Process) {}
 
 func killPersistentWorkerProcess(process *os.Process) error {
 	const stillActiveExitCode = 259

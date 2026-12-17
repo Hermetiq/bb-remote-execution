@@ -49,6 +49,7 @@ func StartPersistentWorkerProcess(command *exec.Cmd, maximumResponseSizeBytes ui
 	defer stdoutWriter.Close()
 	command.Stdin = stdinReader
 	command.Stdout = stdoutWriter
+	configurePersistentWorkerCommand(command)
 	if err := command.Start(); err != nil {
 		stdinWriter.Close()
 		stdoutReader.Close()
@@ -65,6 +66,7 @@ func StartPersistentWorkerProcess(command *exec.Cmd, maximumResponseSizeBytes ui
 	go func() {
 		process.waitError = command.Wait()
 		process.stop()
+		waitForPersistentWorkerChildren(command.Process)
 		close(process.done)
 	}()
 	return process, nil
@@ -129,8 +131,8 @@ func (process *PersistentWorkerProcess) stop() {
 	})
 }
 
-// Close closes the protocol pipes, kills the worker, and waits for it
-// to be reaped. It may be called multiple times, including concurrently,
+// Close closes the protocol pipes, kills the worker and its children, and
+// waits for it to be reaped. It may be called multiple times, including concurrently,
 // and does not report the worker's exit status as an error.
 func (process *PersistentWorkerProcess) Close() error {
 	process.stop()

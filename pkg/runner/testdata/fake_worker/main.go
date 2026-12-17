@@ -9,6 +9,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"time"
@@ -22,7 +23,24 @@ import (
 func main() {
 	mode := flag.String("mode", "echo", "Fake worker behavior")
 	persistent := flag.Bool("persistent_worker", false, "Use the persistent worker protocol")
+	wrap := flag.Bool("wrap", false, "Run the worker as a child process, like launcher scripts do")
 	flag.Parse()
+	if *wrap {
+		command := exec.Command(os.Args[0], "--mode="+*mode, fmt.Sprintf("--persistent_worker=%t", *persistent))
+		command.Stdin, command.Stdout, command.Stderr = os.Stdin, os.Stdout, os.Stderr
+		if err := command.Start(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Fprintf(os.Stderr, "child %d\n", command.Process.Pid)
+		if *mode == "wrapper-exit" {
+			os.Exit(1)
+		}
+		if err := command.Wait(); err != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	if *mode == "proto" && !*persistent {
 		fmt.Fprintln(os.Stderr, "Expected --persistent_worker")
 		os.Exit(1)
@@ -36,7 +54,12 @@ func main() {
 func run(mode string) error {
 	workerID := uuid.NewString()
 	switch mode {
-	case "echo", "burn-cpu", "proto", "wait", "exit", "exit-259", "truncated", "invalid-length", "oversized", "close-stdin":
+	case "stuck", "wrapper-exit":
+		// Ignore that standard input gets closed, like a compiler that
+		// is still working on a request.
+		time.Sleep(time.Hour)
+		return nil
+	case "echo", "burn-cpu", "proto", "stderr", "wait", "exit", "exit-259", "truncated", "invalid-length", "oversized", "close-stdin":
 	case "exit-idle":
 		return nil
 	case "exit-startup":
@@ -97,6 +120,11 @@ func run(mode string) error {
 			response, err = proto.Marshal(workResponse)
 			if err != nil {
 				return err
+			}
+		case "stderr":
+			fmt.Fprintf(os.Stderr, "Output of request %d \xff\n", requestIndex)
+			if string(request) == "exit" {
+				os.Exit(1)
 			}
 		case "wait":
 			fmt.Fprintln(os.Stderr, "Request received")

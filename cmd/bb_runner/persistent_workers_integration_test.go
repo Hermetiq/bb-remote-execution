@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 )
@@ -120,6 +121,13 @@ func TestPersistentRunnerBinary(test *testing.T) {
 	require.Error(test, err)
 	require.Len(test, status.Convert(err).Details(), 1)
 	require.IsType(test, &runner_pb.CreateSessionFailure{}, status.Convert(err).Details()[0])
+
+	// Requests may contain many input files, causing them to exceed gRPC's
+	// default maximum message size of 4 MiB.
+	_, err = persistent.ExecuteInPersistentWorker(ctx, &runner_pb.ExecuteInPersistentWorkerRequest{
+		SessionId: "nonexistent", SerializedWorkRequest: make([]byte, 5*1024*1024),
+	})
+	require.Equal(test, codes.NotFound, status.Code(err))
 
 	createSession := func(test *testing.T, stderrPath string) string {
 		test.Helper()

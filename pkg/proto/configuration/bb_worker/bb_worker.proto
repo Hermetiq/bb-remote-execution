@@ -467,6 +467,18 @@ message RunnerConfiguration {
   // This value may not be lower than the concurrency. If zero, it is equal to
   // the concurrency.
   uint64 maximum_persistent_workers = 18;
+
+  // Maximum number of files that may be present in the input root of an
+  // action for it to be executed by a persistent worker. Actions that have
+  // more input files are executed without one.
+  //
+  // Every request that is sent to a persistent worker contains the path and
+  // digest of every input file. This takes up around 150 bytes per file, and
+  // needs to fit in the maximum_received_message_size_bytes of bb_runner's
+  // gRPC server, which defaults to 64 MiB if persistent workers are enabled.
+  //
+  // If zero, the maximum is 100000.
+  uint64 maximum_persistent_worker_input_files = 19;
 }
 
 message CompletedActionLoggingConfiguration {

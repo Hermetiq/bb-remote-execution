@@ -2,6 +2,7 @@ package builder_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -31,6 +32,8 @@ import (
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
+
+const persistentExecutorTestMaximumInputFiles = 10
 
 type persistentExecutorTestFixture struct {
 	test          *testing.T
@@ -122,6 +125,7 @@ func (fixture *persistentExecutorTestFixture) newExecutor() *builder.PersistentB
 		fixture.ordinary, fixture.commandReader, fixture.storage.fetcher,
 		fixture.creator, fixture.sessionPool, time.Second, nil,
 		map[string]string{"PATH": "default", "DEFAULT": "retained"}, false,
+		persistentExecutorTestMaximumInputFiles,
 	)
 }
 
@@ -301,6 +305,9 @@ func TestPersistentBuildExecutorFallback(test *testing.T) {
 		{name: "UnmarkedTool", modify: func(action *remoteexecution.Action, command *remoteexecution.Command, directory *remoteexecution.Directory) {
 			directory.Files[1].NodeProperties = nil
 		}},
+		{name: "TooManyInputFiles", modify: func(action *remoteexecution.Action, command *remoteexecution.Command, directory *remoteexecution.Directory) {
+			addPersistentExecutorTestFiles(directory, persistentExecutorTestMaximumInputFiles+1)
+		}},
 	} {
 		test.Run(testCase.name, func(test *testing.T) {
 			fixture := newPersistentExecutorTestFixture(test)
@@ -318,6 +325,36 @@ func TestPersistentBuildExecutorFallback(test *testing.T) {
 			require.Empty(test, children)
 		})
 	}
+}
+
+// addPersistentExecutorTestFiles adds copies of the source file to an input
+// directory until it contains the given number of files.
+func addPersistentExecutorTestFiles(directory *remoteexecution.Directory, count int) {
+	for len(directory.Files) < count {
+		directory.Files = append(directory.Files, &remoteexecution.FileNode{
+			Name:   fmt.Sprintf("source%d", len(directory.Files)),
+			Digest: directory.Files[2].Digest,
+		})
+	}
+}
+
+func TestPersistentBuildExecutorMaximumInputFiles(test *testing.T) {
+	// The complete list of files must be sent if it does not exceed the
+	// maximum.
+	fixture := newPersistentExecutorTestFixture(test)
+	fixture.expectCreateSession("session")
+	fixture.runner.EXPECT().ExecuteInPersistentWorker(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, request *runner_pb.ExecuteInPersistentWorkerRequest, options ...grpc.CallOption) (*runner_pb.ExecuteInPersistentWorkerResponse, error) {
+		workRequest := &worker_pb.WorkRequest{}
+		require.NoError(test, proto.Unmarshal(request.SerializedWorkRequest, workRequest))
+		require.Len(test, workRequest.Inputs, persistentExecutorTestMaximumInputFiles)
+		return persistentExecutorTestResponse(test, &worker_pb.WorkResponse{}), nil
+	})
+	response, _ := fixture.execute(context.Background(), fixture.request("tool", "source", func(action *remoteexecution.Action, command *remoteexecution.Command, directory *remoteexecution.Directory) {
+		addPersistentExecutorTestFiles(directory, persistentExecutorTestMaximumInputFiles)
+	}))
+	require.NoError(test, status.ErrorProto(response.Status))
+	fixture.expectCloseSession("session")
+	require.NoError(test, fixture.executor.Close(context.Background()))
 }
 
 func TestPersistentBuildExecutorInputSymlink(test *testing.T) {

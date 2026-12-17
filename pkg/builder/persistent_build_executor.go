@@ -40,6 +40,7 @@ type PersistentBuildExecutor struct {
 	inputRootCharacterDevices      map[path.Component]filesystem.DeviceNumber
 	environmentVariables           map[string]string
 	forceUploadTreesAndDirectories bool
+	maximumInputFileCount          uint64
 
 	lock   sync.Mutex
 	closed bool
@@ -48,9 +49,10 @@ type PersistentBuildExecutor struct {
 // NewPersistentBuildExecutor creates an executor for one slot. The session
 // pool provides access to the runner's persistent workers. The directory
 // creator is only used to check that the runner can access directories
-// created by this slot. The caller must cancel and join active execution
-// before Close.
-func NewPersistentBuildExecutor(ordinary BuildExecutor, commandReader reader.Reader[*remoteexecution.Command], directoryFetcher re_cas.DirectoryFetcher, buildDirectoryCreator BuildDirectoryCreator, sessionPool *PersistentWorkerSessionPool, maximumWritableFileUploadDelay time.Duration, inputRootCharacterDevices map[path.Component]filesystem.DeviceNumber, environmentVariables map[string]string, forceUploadTreesAndDirectories bool) *PersistentBuildExecutor {
+// created by this slot. Actions whose input root contains more than
+// maximumInputFileCount files are delegated to the ordinary BuildExecutor.
+// The caller must cancel and join active execution before Close.
+func NewPersistentBuildExecutor(ordinary BuildExecutor, commandReader reader.Reader[*remoteexecution.Command], directoryFetcher re_cas.DirectoryFetcher, buildDirectoryCreator BuildDirectoryCreator, sessionPool *PersistentWorkerSessionPool, maximumWritableFileUploadDelay time.Duration, inputRootCharacterDevices map[path.Component]filesystem.DeviceNumber, environmentVariables map[string]string, forceUploadTreesAndDirectories bool, maximumInputFileCount uint64) *PersistentBuildExecutor {
 	sessionPool.addUser()
 	return &PersistentBuildExecutor{
 		ordinary:                       ordinary,
@@ -62,6 +64,7 @@ func NewPersistentBuildExecutor(ordinary BuildExecutor, commandReader reader.Rea
 		inputRootCharacterDevices:      inputRootCharacterDevices,
 		environmentVariables:           environmentVariables,
 		forceUploadTreesAndDirectories: forceUploadTreesAndDirectories,
+		maximumInputFileCount:          maximumInputFileCount,
 	}
 }
 
@@ -162,7 +165,10 @@ func (executor *PersistentBuildExecutor) Execute(ctx context.Context, filePool p
 		attachErrorToExecuteResponse(response, util.StatusWrap(err, "Failed to extract digest for input root"))
 		return response
 	}
-	inputs, err := readPersistentWorkerInputs(ctx, executor.directoryFetcher, inputRootDigest)
+	inputs, err := readPersistentWorkerInputs(ctx, executor.directoryFetcher, inputRootDigest, executor.maximumInputFileCount)
+	if err == errTooManyPersistentWorkerInputs {
+		return executor.ordinary.Execute(ctx, filePool, monitor, digestFunction, request, executionStateUpdates)
+	}
 	if err != nil {
 		attachErrorToExecuteResponse(response, err)
 		return response

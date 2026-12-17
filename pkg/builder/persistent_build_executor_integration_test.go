@@ -104,7 +104,7 @@ func TestPersistentBuildExecutorGRPCRoundTrip(test *testing.T) {
 	buildDirectory := builder.NewNaiveBuildDirectory(directory, directoryFetcher, re_cas.NewCASFileFetcher(readInfo), semaphore.NewWeighted(4), blobUploader)
 	var nextID atomic.Uint64
 	buildDirectoryCreator := builder.NewSharedBuildDirectoryCreator(builder.NewRootBuildDirectoryCreator(buildDirectory), &nextID, false)
-	sessionPool := builder.NewPersistentWorkerSessionPool(ctx, runner_pb.NewPersistentRunnerClient(connection), clock.SystemClock, time.Second,
+	sessionPool := builder.NewPersistentWorkerSessionPool(ctx, builder.NewPersistentRunnerClient(connection), clock.SystemClock, time.Second,
 		[]builder.PersistentWorkerSessionResources{{
 			BuildDirectoryCreator: buildDirectoryCreator,
 			ReadInfo:              readInfo,
@@ -115,7 +115,7 @@ func TestPersistentBuildExecutorGRPCRoundTrip(test *testing.T) {
 		}})
 	executor := builder.NewPersistentBuildExecutor(mock.NewMockBuildExecutor(ctrl),
 		cas.NewMessageReader[remoteexecution.Command](readInfo, 1024*1024), directoryFetcher,
-		buildDirectoryCreator, sessionPool, time.Second, nil, nil, false)
+		buildDirectoryCreator, sessionPool, time.Second, nil, nil, false, 1000)
 	defer func() { require.NoError(test, executor.Close(context.Background())) }()
 	executable, err := runfiles.Rlocation(os.Getenv("FAKE_WORKER_BINARY"))
 	require.NoError(test, err)

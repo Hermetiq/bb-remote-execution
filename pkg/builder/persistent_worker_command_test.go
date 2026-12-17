@@ -152,6 +152,11 @@ func TestPersistentWorkerCommandCompatibility(t *testing.T) {
 		{name: "StartupArguments", modify: func(action *remoteexecution.Action, command *remoteexecution.Command, inputs map[string]*remoteexecution.FileNode) {
 			command.Arguments[1] = "--different-startup"
 		}},
+		{name: "Label", same: true, modify: func(action *remoteexecution.Action, command *remoteexecution.Command, inputs map[string]*remoteexecution.FileNode) {
+			// Labels are part of the request. Actions for different
+			// targets should be able to share a worker.
+			command.Arguments = append(command.Arguments, "@@repo//package:target")
+		}},
 		{name: "Environment", modify: func(action *remoteexecution.Action, command *remoteexecution.Command, inputs map[string]*remoteexecution.FileNode) {
 			command.EnvironmentVariables[0].Value = "/other/bin"
 		}},
@@ -209,7 +214,7 @@ func TestPersistentWorkerCommandKeyEncoding(t *testing.T) {
 
 func TestPersistentWorkerCommandRequest(t *testing.T) {
 	action, command, inputs := persistentWorkerTestCommand()
-	command.Arguments = []string{"compiler", "@@startup", "@repo//label", "@args", "--flagfile=kept", "-flagfile=also-kept"}
+	command.Arguments = []string{"compiler", "@@escaped", "@repo//label", "@args", "--flagfile=kept", "-flagfile=also-kept"}
 	command.WorkingDirectory = "subdir"
 	files := map[string]string{
 		"subdir/args":   "@nested\r\n\r\n'quoted argument'\n--two words\n@nested\n@empty\n",
@@ -221,7 +226,7 @@ func TestPersistentWorkerCommandRequest(t *testing.T) {
 	}
 	prepared, err := builder.NewPersistentWorkerCommand(action.Platform, command, digest.MustNewFunction("instance", remoteexecution.DigestFunction_SHA256), inputs, nil)
 	require.NoError(t, err)
-	require.Equal(t, []string{"compiler", "@@startup", "@repo//label", "--persistent_worker"}, prepared.Arguments)
+	require.Equal(t, []string{"compiler", "--persistent_worker"}, prepared.Arguments)
 	request, err := prepared.NewExecuteInPersistentWorkerRequest(context.Background(), "session", func(ctx context.Context, name string) ([]byte, error) {
 		contents, ok := files[name]
 		require.True(t, ok)
@@ -231,14 +236,15 @@ func TestPersistentWorkerCommandRequest(t *testing.T) {
 	require.Equal(t, "session", request.SessionId)
 	workRequest := &worker_pb.WorkRequest{}
 	require.NoError(t, proto.Unmarshal(request.SerializedWorkRequest, workRequest))
-	require.Equal(t, []string{"@@literal", "@repo//label", "last", "", "'quoted argument'", "--two words", "@@literal", "@repo//label", "last", "--flagfile=kept", "-flagfile=also-kept"}, workRequest.Arguments)
+	require.Equal(t, []string{"@@escaped", "@repo//label", "@@literal", "@repo//label", "last", "", "'quoted argument'", "--two words", "@@literal", "@repo//label", "last", "--flagfile=kept", "-flagfile=also-kept"}, workRequest.Arguments)
 	require.Zero(t, workRequest.RequestId)
 	require.False(t, workRequest.Cancel)
 	require.Empty(t, workRequest.SandboxDir)
 	var inputPaths []string
 	for _, input := range workRequest.Inputs {
 		inputPaths = append(inputPaths, input.Path)
-		require.Equal(t, inputs[input.Path].Digest.Hash, hex.EncodeToString(input.Digest))
+		// Bazel sends the hash in hexadecimal form.
+		require.Equal(t, inputs[input.Path].Digest.Hash, string(input.Digest))
 	}
 	require.Len(t, inputPaths, len(inputs))
 	require.True(t, slices.IsSorted(inputPaths))

@@ -269,7 +269,7 @@ func TestPersistentWorkerSessionPoolRemovalFailure(test *testing.T) {
 			}})
 			executor := builder.NewPersistentBuildExecutor(
 				fixture.ordinary, fixture.commandReader, fixture.storage.fetcher,
-				creator, sessionPool, time.Second, nil, nil, false,
+				creator, sessionPool, time.Second, nil, nil, false, 1000,
 			)
 
 			// Compiler crashes cause the session to be retired.

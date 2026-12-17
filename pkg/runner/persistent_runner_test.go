@@ -54,10 +54,10 @@ func newPersistentRunnerWithLease(t *testing.T, ctx context.Context, commandCrea
 	return server, directoryPath
 }
 
-func createPersistentRunnerSession(t *testing.T, server *runner.PersistentRunner, ctx context.Context, mode string) string {
+func createPersistentRunnerSession(t *testing.T, server *runner.PersistentRunner, ctx context.Context, mode string, additionalArguments ...string) string {
 	t.Helper()
 	response, err := server.CreateSession(ctx, &runner_pb.CreateSessionRequest{
-		Arguments:         []string{fakeWorkerExecutable(t), "--mode=" + mode},
+		Arguments:         append([]string{fakeWorkerExecutable(t), "--mode=" + mode}, additionalArguments...),
 		ProcessStderrPath: uuid.NewString() + ".stderr",
 	})
 	require.NoError(t, err)
@@ -170,6 +170,10 @@ func TestPersistentRunnerExitDiagnostics(t *testing.T) {
 			} else {
 				_, err = server.ExecuteInPersistentWorker(ctx, &runner_pb.ExecuteInPersistentWorkerRequest{SessionId: created.SessionId})
 				require.Error(t, err)
+				if mode == "exit" {
+					require.ErrorContains(t, err, strings.Repeat("x", 8192-len(mode)-1)+mode+"\n")
+					require.NotContains(t, err.Error(), "discarded prefix")
+				}
 			}
 			require.Eventually(t, func() bool {
 				contents, err := os.ReadFile(logFile.Name())
@@ -183,6 +187,24 @@ func TestPersistentRunnerExitDiagnostics(t *testing.T) {
 			require.NotContains(t, string(contents), "discarded prefix")
 		})
 	}
+}
+
+func TestPersistentRunnerStderrOfRequest(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	server, _ := newPersistentRunner(t, ctx, runner.NewPlainCommandCreator(&syscall.SysProcAttr{}))
+	sessionID := createPersistentRunnerSession(t, server, ctx, "stderr")
+	_, err := server.ExecuteInPersistentWorker(ctx, &runner_pb.ExecuteInPersistentWorkerRequest{SessionId: sessionID})
+	require.NoError(t, err)
+
+	// Errors should only contain output of the request that failed. The
+	// output should be converted to valid UTF-8, as gRPC requires it.
+	_, err = server.ExecuteInPersistentWorker(ctx, &runner_pb.ExecuteInPersistentWorkerRequest{
+		SessionId: sessionID, SerializedWorkRequest: []byte("exit"),
+	})
+	require.Equal(t, codes.Unavailable, status.Code(err))
+	require.ErrorContains(t, err, "\nStandard error of persistent worker:\nOutput of request 2 \uFFFD\n")
+	require.NotContains(t, err.Error(), "Output of request 1")
 }
 
 func TestPersistentRunnerConcurrentSessions(t *testing.T) {
@@ -556,25 +578,35 @@ func TestPersistentRunnerResourceUsage(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("Resource usage of persistent workers is only measured on Linux")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	server, _ := newPersistentRunner(t, ctx, runner.NewPlainCommandCreator(&syscall.SysProcAttr{}))
-	sessionID := createPersistentRunnerSession(t, server, ctx, "burn-cpu")
-	getUsage := func(milliseconds string) *resourceusage.POSIXResourceUsage {
-		response, err := server.ExecuteInPersistentWorker(ctx, &runner_pb.ExecuteInPersistentWorkerRequest{
-			SessionId: sessionID, SerializedWorkRequest: []byte(milliseconds),
-		})
-		require.NoError(t, err)
-		require.Len(t, response.ResourceUsage, 1)
-		var usage resourceusage.POSIXResourceUsage
-		require.NoError(t, response.ResourceUsage[0].UnmarshalTo(&usage))
-		return &usage
-	}
+	for name, arguments := range map[string][]string{
+		"Direct": nil,
+		// Launchers of tools may keep running while the actual tool
+		// runs as a child. Its resource usage should be reported.
+		"Wrapped": {"--wrap"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			server, _ := newPersistentRunner(t, ctx, runner.NewPlainCommandCreator(&syscall.SysProcAttr{}))
+			sessionID := createPersistentRunnerSession(t, server, ctx, "burn-cpu", arguments...)
+			getUsage := func(milliseconds string) *resourceusage.POSIXResourceUsage {
+				response, err := server.ExecuteInPersistentWorker(ctx, &runner_pb.ExecuteInPersistentWorkerRequest{
+					SessionId: sessionID, SerializedWorkRequest: []byte(milliseconds),
+				})
+				require.NoError(t, err)
+				require.Len(t, response.ResourceUsage, 1)
+				var usage resourceusage.POSIXResourceUsage
+				require.NoError(t, response.ResourceUsage[0].UnmarshalTo(&usage))
+				return &usage
+			}
 
-	// Usage must only cover the request itself, not earlier ones.
-	expensive := getUsage("500")
-	require.GreaterOrEqual(t, expensive.UserTime.AsDuration()+expensive.SystemTime.AsDuration(), 400*time.Millisecond)
-	require.Positive(t, expensive.MaximumResidentSetSize)
-	cheap := getUsage("0")
-	require.Less(t, cheap.UserTime.AsDuration()+cheap.SystemTime.AsDuration(), 200*time.Millisecond)
+			// Usage must only cover the request itself, not earlier ones.
+			getUsage("0")
+			expensive := getUsage("500")
+			require.GreaterOrEqual(t, expensive.UserTime.AsDuration()+expensive.SystemTime.AsDuration(), 400*time.Millisecond)
+			require.Positive(t, expensive.MaximumResidentSetSize)
+			cheap := getUsage("0")
+			require.Less(t, cheap.UserTime.AsDuration()+cheap.SystemTime.AsDuration(), 200*time.Millisecond)
+		})
+	}
 }

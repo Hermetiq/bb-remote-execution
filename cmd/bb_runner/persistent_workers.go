@@ -12,13 +12,39 @@ import (
 	"github.com/buildbarn/bb-remote-execution/pkg/runner"
 	"github.com/buildbarn/bb-storage/pkg/filesystem"
 	"github.com/buildbarn/bb-storage/pkg/filesystem/path"
+	"github.com/buildbarn/bb-storage/pkg/proto/configuration/grpc"
 	"github.com/buildbarn/bb-storage/pkg/util"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 )
 
 const minimumSessionLeaseDuration = 10 * time.Second
+
+// defaultMaximumReceivedMessageSizeBytes is the maximum size of gRPC
+// requests if persistent workers are enabled. Requests contain the paths and
+// digests of all input files of an action. gRPC's default of 4 MiB is
+// exceeded by actions that have tens of thousands of them.
+const defaultMaximumReceivedMessageSizeBytes = 64 * 1024 * 1024
+
+// getGRPCServersConfiguration returns the configuration of gRPC servers,
+// having a higher default maximum request size if persistent workers are
+// enabled. Limits in the configuration file are respected.
+func getGRPCServersConfiguration(configuration *bb_runner.ApplicationConfiguration) []*grpc.ServerConfiguration {
+	if configuration.PersistentWorkers == nil {
+		return configuration.GrpcServers
+	}
+	servers := make([]*grpc.ServerConfiguration, 0, len(configuration.GrpcServers))
+	for _, server := range configuration.GrpcServers {
+		if server.GetMaximumReceivedMessageSizeBytes() == 0 {
+			server = proto.Clone(server).(*grpc.ServerConfiguration)
+			server.MaximumReceivedMessageSizeBytes = defaultMaximumReceivedMessageSizeBytes
+		}
+		servers = append(servers, server)
+	}
+	return servers
+}
 
 func newPersistentRunnerFromConfiguration(ctx context.Context, configuration *bb_runner.ApplicationConfiguration, directory filesystem.Directory, directoryPath *path.Builder, commandCreator runner.CommandCreator, idleInvoker *cleaner.IdleInvoker) (runner_pb.PersistentRunnerServer, *runner.PersistentRunner, error) {
 	persistent := configuration.PersistentWorkers

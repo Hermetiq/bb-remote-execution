@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
-	"encoding/hex"
 	"maps"
 	"path"
 	"slices"
@@ -89,11 +88,12 @@ func NewPersistentWorkerCommand(platform *remoteexecution.Platform, command *rem
 		if _, err := digestFunction.NewDigestFromProto(file.GetDigest()); err != nil {
 			return nil, util.StatusWrapf(err, "Invalid digest for input %q", inputPath)
 		}
-		hashBytes, err := hex.DecodeString(file.Digest.Hash)
-		if err != nil {
-			return nil, err
-		}
-		prepared.inputs = append(prepared.inputs, &worker_pb.Input{Path: inputPath, Digest: hashBytes})
+		prepared.inputs = append(prepared.inputs, &worker_pb.Input{
+			Path: inputPath,
+			// Bazel provides workers with the hexadecimal
+			// representation of the hash, not the hash itself.
+			Digest: []byte(file.Digest.Hash),
+		})
 		prepared.inputPaths[inputPath] = struct{}{}
 		for _, property := range file.GetNodeProperties().GetProperties() {
 			if property.GetName() == "bazel_tool_input" {
@@ -158,11 +158,19 @@ func computePersistentWorkerCompatibilityKey(prepared *PersistentWorkerCommand, 
 	return sha256.Sum256(keyBytes), nil
 }
 
+// isPersistentWorkerFlagFile returns whether an argument is part of the
+// request, as opposed to being an argument with which the worker is started.
+// It is equivalent to FLAG_FILE_PATTERN in Bazel's WorkerParser. This means
+// that it also returns true for arguments starting with "@" that are not
+// expanded, such as labels. These tend to differ between actions, which
+// would prevent workers from being reused if they were startup arguments.
 func isPersistentWorkerFlagFile(argument string) bool {
-	return (len(argument) > 1 && strings.HasPrefix(argument, "@") &&
-		!strings.HasPrefix(argument, "@@") && !strings.Contains(argument, "//")) ||
-		(strings.HasPrefix(argument, "--flagfile=") && len(argument) > len("--flagfile=")) ||
-		(strings.HasPrefix(argument, "-flagfile=") && len(argument) > len("-flagfile="))
+	for _, prefix := range []string{"@", "--flagfile=", "-flagfile="} {
+		if len(argument) > len(prefix) && strings.HasPrefix(argument, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func validPersistentWorkerInputPath(inputPath string) bool {
