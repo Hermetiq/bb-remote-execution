@@ -124,7 +124,9 @@ func run(mode string) error {
 			if err != nil {
 				return err
 			}
-			for start := time.Now(); time.Since(start) < time.Duration(milliseconds)*time.Millisecond; {
+			// Don't measure elapsed time, as the process may have to
+			// share the CPU with others.
+			for start := getCPUTime(); getCPUTime()-start < time.Duration(milliseconds)*time.Millisecond; {
 			}
 		case "proto":
 			workRequest := &worker_pb.WorkRequest{}
