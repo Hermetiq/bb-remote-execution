@@ -48,7 +48,7 @@ func newPersistentWorkerProcessCommand(t *testing.T, mode string) (context.Conte
 
 func startPersistentWorkerProcess(t *testing.T, command *exec.Cmd) *runner.PersistentWorkerProcess {
 	t.Helper()
-	process, err := runner.StartPersistentWorkerProcess(command, 1024*1024)
+	process, err := runner.StartPersistentWorkerProcess(command, runner.NewProtoPersistentWorkerAdapter, 1024*1024)
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		require.NoError(t, process.Close())
@@ -84,7 +84,7 @@ func TestPersistentWorkerProcessReuse(t *testing.T) {
 
 func TestPersistentWorkerProcessStartFailure(t *testing.T) {
 	command := exec.Command(filepath.Join(t.TempDir(), "missing-compiler"))
-	process, err := runner.StartPersistentWorkerProcess(command, 1024)
+	process, err := runner.StartPersistentWorkerProcess(command, runner.NewProtoPersistentWorkerAdapter, 1024)
 	require.Error(t, err)
 	require.Nil(t, process)
 	_, err = command.Stdin.(*os.File).Stat()

@@ -55,6 +55,12 @@ import (
 // Thirty seconds is an operational grace period, not a worker protocol timeout.
 const persistentWorkerSessionCleanupTimeout = 30 * time.Second
 
+// defaultMaximumPersistentWorkerInputFiles is the maximum number of input
+// files of actions that are executed by persistent workers, if not specified
+// in the configuration file. It should be low enough for requests to fit in
+// the default maximum message size of bb_runner.
+const defaultMaximumPersistentWorkerInputFiles = 100000
+
 func main() {
 	program.RunMain(func(ctx context.Context, siblingsGroup, dependenciesGroup program.Group) error {
 		if len(os.Args) != 2 {
@@ -502,17 +508,23 @@ func main() {
 						&sharedBuildDirectoryNextParallelActionID,
 						buildDirectoryConfiguration.ForceUnstableBuildDirectoryNames,
 					)
+					executionFilePool := pool.NewQuotaEnforcingFilePool(filePool, runnerConfiguration.MaximumFilePoolFileCount, runnerConfiguration.MaximumFilePoolSizeBytes)
 					return builder.PersistentWorkerSessionResources{
-						BuildDirectoryCreator: buildDirectoryCreator,
-						ReadInfo:              localReadInfo,
-						BlobUploader:          blobUploader,
-						Flush:                 blobUploaderFlusher,
-						FilePool:              pool.NewQuotaEnforcingFilePool(filePool, runnerConfiguration.MaximumFilePoolFileCount, runnerConfiguration.MaximumFilePoolSizeBytes),
-						Clock:                 executionTimeoutClock,
+						BuildDirectoryCreator:  buildDirectoryCreator,
+						ReadInfo:               localReadInfo,
+						BlobUploader:           blobUploader,
+						Flush:                  blobUploaderFlusher,
+						FilePool:               executionFilePool,
+						GetFilePoolUtilization: executionFilePool.GetUtilization,
+						Clock:                  executionTimeoutClock,
 					}
 				}
 
 				var persistentWorkerSessionPool *builder.PersistentWorkerSessionPool
+				maximumPersistentWorkerInputFiles := runnerConfiguration.MaximumPersistentWorkerInputFiles
+				if maximumPersistentWorkerInputFiles == 0 {
+					maximumPersistentWorkerInputFiles = defaultMaximumPersistentWorkerInputFiles
+				}
 				if runnerConfiguration.EnablePersistentWorkers {
 					maximumPersistentWorkers := runnerConfiguration.MaximumPersistentWorkers
 					if maximumPersistentWorkers == 0 {
@@ -527,17 +539,18 @@ func main() {
 					}
 					persistentWorkerSessionPool = builder.NewPersistentWorkerSessionPool(
 						context.WithoutCancel(ctx),
-						runner_pb.NewPersistentRunnerClient(runnerConnection),
+						builder.NewPersistentRunnerClient(runnerConnection),
 						clock.SystemClock,
 						persistentWorkerSessionCleanupTimeout,
+						runnerConfiguration.MaximumPersistentWorkersMemorySizeBytes,
 						sessionResources,
 					)
 					dependenciesGroup.Go(func(ctx context.Context, siblingsGroup, dependenciesGroup program.Group) error {
 						persistentWorkerSessionPool.KeepLeasesAlive(ctx)
 						return nil
 					})
-				} else if runnerConfiguration.MaximumPersistentWorkers != 0 {
-					return status.Error(codes.InvalidArgument, "Maximum number of persistent workers is set, but persistent workers are not enabled")
+				} else if runnerConfiguration.MaximumPersistentWorkers != 0 || runnerConfiguration.MaximumPersistentWorkerInputFiles != 0 || runnerConfiguration.MaximumPersistentWorkersMemorySizeBytes != 0 {
+					return status.Error(codes.InvalidArgument, "Limits on persistent workers are set, but persistent workers are not enabled")
 				}
 
 				for threadID := uint64(0); threadID < runnerConfiguration.Concurrency; threadID++ {
@@ -596,6 +609,7 @@ func main() {
 							inputRootCharacterDevices,
 							runnerConfiguration.EnvironmentVariables,
 							configuration.ForceUploadTreesAndDirectories,
+							maximumPersistentWorkerInputFiles,
 						)
 						buildExecutor = persistentExecutor
 						cleanup = func() error {

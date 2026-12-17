@@ -24,16 +24,63 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+type CreateSessionRequest_Protocol int32
+
+const (
+	CreateSessionRequest_PROTO CreateSessionRequest_Protocol = 0
+	CreateSessionRequest_JSON  CreateSessionRequest_Protocol = 1
+)
+
+// Enum value maps for CreateSessionRequest_Protocol.
+var (
+	CreateSessionRequest_Protocol_name = map[int32]string{
+		0: "PROTO",
+		1: "JSON",
+	}
+	CreateSessionRequest_Protocol_value = map[string]int32{
+		"PROTO": 0,
+		"JSON":  1,
+	}
+)
+
+func (x CreateSessionRequest_Protocol) Enum() *CreateSessionRequest_Protocol {
+	p := new(CreateSessionRequest_Protocol)
+	*p = x
+	return p
+}
+
+func (x CreateSessionRequest_Protocol) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (CreateSessionRequest_Protocol) Descriptor() protoreflect.EnumDescriptor {
+	return file_github_com_buildbarn_bb_remote_execution_pkg_proto_runner_persistent_runner_proto_enumTypes[0].Descriptor()
+}
+
+func (CreateSessionRequest_Protocol) Type() protoreflect.EnumType {
+	return &file_github_com_buildbarn_bb_remote_execution_pkg_proto_runner_persistent_runner_proto_enumTypes[0]
+}
+
+func (x CreateSessionRequest_Protocol) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use CreateSessionRequest_Protocol.Descriptor instead.
+func (CreateSessionRequest_Protocol) EnumDescriptor() ([]byte, []int) {
+	return file_github_com_buildbarn_bb_remote_execution_pkg_proto_runner_persistent_runner_proto_rawDescGZIP(), []int{0, 0}
+}
+
 type CreateSessionRequest struct {
-	state                protoimpl.MessageState `protogen:"open.v1"`
-	Arguments            []string               `protobuf:"bytes,1,rep,name=arguments,proto3" json:"arguments,omitempty"`
-	EnvironmentVariables map[string]string      `protobuf:"bytes,2,rep,name=environment_variables,json=environmentVariables,proto3" json:"environment_variables,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	WorkingDirectory     string                 `protobuf:"bytes,3,opt,name=working_directory,json=workingDirectory,proto3" json:"working_directory,omitempty"`
-	InputRootDirectory   string                 `protobuf:"bytes,4,opt,name=input_root_directory,json=inputRootDirectory,proto3" json:"input_root_directory,omitempty"`
-	TemporaryDirectory   string                 `protobuf:"bytes,5,opt,name=temporary_directory,json=temporaryDirectory,proto3" json:"temporary_directory,omitempty"`
-	ProcessStderrPath    string                 `protobuf:"bytes,6,opt,name=process_stderr_path,json=processStderrPath,proto3" json:"process_stderr_path,omitempty"`
-	ServerLogsDirectory  string                 `protobuf:"bytes,7,opt,name=server_logs_directory,json=serverLogsDirectory,proto3" json:"server_logs_directory,omitempty"`
-	SessionId            string                 `protobuf:"bytes,8,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	state                protoimpl.MessageState        `protogen:"open.v1"`
+	Arguments            []string                      `protobuf:"bytes,1,rep,name=arguments,proto3" json:"arguments,omitempty"`
+	EnvironmentVariables map[string]string             `protobuf:"bytes,2,rep,name=environment_variables,json=environmentVariables,proto3" json:"environment_variables,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	WorkingDirectory     string                        `protobuf:"bytes,3,opt,name=working_directory,json=workingDirectory,proto3" json:"working_directory,omitempty"`
+	InputRootDirectory   string                        `protobuf:"bytes,4,opt,name=input_root_directory,json=inputRootDirectory,proto3" json:"input_root_directory,omitempty"`
+	TemporaryDirectory   string                        `protobuf:"bytes,5,opt,name=temporary_directory,json=temporaryDirectory,proto3" json:"temporary_directory,omitempty"`
+	ProcessStderrPath    string                        `protobuf:"bytes,6,opt,name=process_stderr_path,json=processStderrPath,proto3" json:"process_stderr_path,omitempty"`
+	ServerLogsDirectory  string                        `protobuf:"bytes,7,opt,name=server_logs_directory,json=serverLogsDirectory,proto3" json:"server_logs_directory,omitempty"`
+	SessionId            string                        `protobuf:"bytes,8,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	Protocol             CreateSessionRequest_Protocol `protobuf:"varint,9,opt,name=protocol,proto3,enum=buildbarn.runner.CreateSessionRequest_Protocol" json:"protocol,omitempty"`
 	unknownFields        protoimpl.UnknownFields
 	sizeCache            protoimpl.SizeCache
 }
@@ -122,6 +169,13 @@ func (x *CreateSessionRequest) GetSessionId() string {
 		return x.SessionId
 	}
 	return ""
+}
+
+func (x *CreateSessionRequest) GetProtocol() CreateSessionRequest_Protocol {
+	if x != nil {
+		return x.Protocol
+	}
+	return CreateSessionRequest_PROTO
 }
 
 type CreateSessionResponse struct {
@@ -309,11 +363,12 @@ func (x *ExecuteInPersistentWorkerRequest) GetSerializedWorkRequest() []byte {
 }
 
 type ExecuteInPersistentWorkerResponse struct {
-	state                  protoimpl.MessageState `protogen:"open.v1"`
-	SerializedWorkResponse []byte                 `protobuf:"bytes,1,opt,name=serialized_work_response,json=serializedWorkResponse,proto3" json:"serialized_work_response,omitempty"`
-	ResourceUsage          []*anypb.Any           `protobuf:"bytes,2,rep,name=resource_usage,json=resourceUsage,proto3" json:"resource_usage,omitempty"`
-	unknownFields          protoimpl.UnknownFields
-	sizeCache              protoimpl.SizeCache
+	state                        protoimpl.MessageState `protogen:"open.v1"`
+	SerializedWorkResponse       []byte                 `protobuf:"bytes,1,opt,name=serialized_work_response,json=serializedWorkResponse,proto3" json:"serialized_work_response,omitempty"`
+	ResourceUsage                []*anypb.Any           `protobuf:"bytes,2,rep,name=resource_usage,json=resourceUsage,proto3" json:"resource_usage,omitempty"`
+	UnreclaimableMemorySizeBytes uint64                 `protobuf:"varint,3,opt,name=unreclaimable_memory_size_bytes,json=unreclaimableMemorySizeBytes,proto3" json:"unreclaimable_memory_size_bytes,omitempty"`
+	unknownFields                protoimpl.UnknownFields
+	sizeCache                    protoimpl.SizeCache
 }
 
 func (x *ExecuteInPersistentWorkerResponse) Reset() {
@@ -360,11 +415,18 @@ func (x *ExecuteInPersistentWorkerResponse) GetResourceUsage() []*anypb.Any {
 	return nil
 }
 
+func (x *ExecuteInPersistentWorkerResponse) GetUnreclaimableMemorySizeBytes() uint64 {
+	if x != nil {
+		return x.UnreclaimableMemorySizeBytes
+	}
+	return 0
+}
+
 var File_github_com_buildbarn_bb_remote_execution_pkg_proto_runner_persistent_runner_proto protoreflect.FileDescriptor
 
 const file_github_com_buildbarn_bb_remote_execution_pkg_proto_runner_persistent_runner_proto_rawDesc = "" +
 	"\n" +
-	"Qgithub.com/buildbarn/bb-remote-execution/pkg/proto/runner/persistent_runner.proto\x12\x10buildbarn.runner\x1aFgithub.com/buildbarn/bb-remote-execution/pkg/proto/runner/runner.proto\x1a\x19google/protobuf/any.proto\x1a\x1egoogle/protobuf/duration.proto\x1a\x1bgoogle/protobuf/empty.proto\"\x87\x04\n" +
+	"Qgithub.com/buildbarn/bb-remote-execution/pkg/proto/runner/persistent_runner.proto\x12\x10buildbarn.runner\x1aFgithub.com/buildbarn/bb-remote-execution/pkg/proto/runner/runner.proto\x1a\x19google/protobuf/any.proto\x1a\x1egoogle/protobuf/duration.proto\x1a\x1bgoogle/protobuf/empty.proto\"\xf5\x04\n" +
 	"\x14CreateSessionRequest\x12\x1c\n" +
 	"\targuments\x18\x01 \x03(\tR\targuments\x12u\n" +
 	"\x15environment_variables\x18\x02 \x03(\v2@.buildbarn.runner.CreateSessionRequest.EnvironmentVariablesEntryR\x14environmentVariables\x12+\n" +
@@ -374,10 +436,14 @@ const file_github_com_buildbarn_bb_remote_execution_pkg_proto_runner_persistent_
 	"\x13process_stderr_path\x18\x06 \x01(\tR\x11processStderrPath\x122\n" +
 	"\x15server_logs_directory\x18\a \x01(\tR\x13serverLogsDirectory\x12\x1d\n" +
 	"\n" +
-	"session_id\x18\b \x01(\tR\tsessionId\x1aG\n" +
+	"session_id\x18\b \x01(\tR\tsessionId\x12K\n" +
+	"\bprotocol\x18\t \x01(\x0e2/.buildbarn.runner.CreateSessionRequest.ProtocolR\bprotocol\x1aG\n" +
 	"\x19EnvironmentVariablesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"x\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x1f\n" +
+	"\bProtocol\x12\t\n" +
+	"\x05PROTO\x10\x00\x12\b\n" +
+	"\x04JSON\x10\x01\"x\n" +
 	"\x15CreateSessionResponse\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12@\n" +
@@ -389,10 +455,11 @@ const file_github_com_buildbarn_bb_remote_execution_pkg_proto_runner_persistent_
 	" ExecuteInPersistentWorkerRequest\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x126\n" +
-	"\x17serialized_work_request\x18\x02 \x01(\fR\x15serializedWorkRequest\"\x9a\x01\n" +
+	"\x17serialized_work_request\x18\x02 \x01(\fR\x15serializedWorkRequest\"\xe1\x01\n" +
 	"!ExecuteInPersistentWorkerResponse\x128\n" +
 	"\x18serialized_work_response\x18\x01 \x01(\fR\x16serializedWorkResponse\x12;\n" +
-	"\x0eresource_usage\x18\x02 \x03(\v2\x14.google.protobuf.AnyR\rresourceUsage2\xe2\x03\n" +
+	"\x0eresource_usage\x18\x02 \x03(\v2\x14.google.protobuf.AnyR\rresourceUsage\x12E\n" +
+	"\x1funreclaimable_memory_size_bytes\x18\x03 \x01(\x04R\x1cunreclaimableMemorySizeBytes2\xe2\x03\n" +
 	"\x10PersistentRunner\x12Q\n" +
 	"\x0eCheckReadiness\x12'.buildbarn.runner.CheckReadinessRequest\x1a\x16.google.protobuf.Empty\x12`\n" +
 	"\rCreateSession\x12&.buildbarn.runner.CreateSessionRequest\x1a'.buildbarn.runner.CreateSessionResponse\x12\x84\x01\n" +
@@ -412,39 +479,42 @@ func file_github_com_buildbarn_bb_remote_execution_pkg_proto_runner_persistent_r
 	return file_github_com_buildbarn_bb_remote_execution_pkg_proto_runner_persistent_runner_proto_rawDescData
 }
 
+var file_github_com_buildbarn_bb_remote_execution_pkg_proto_runner_persistent_runner_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
 var file_github_com_buildbarn_bb_remote_execution_pkg_proto_runner_persistent_runner_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
 var file_github_com_buildbarn_bb_remote_execution_pkg_proto_runner_persistent_runner_proto_goTypes = []any{
-	(*CreateSessionRequest)(nil),              // 0: buildbarn.runner.CreateSessionRequest
-	(*CreateSessionResponse)(nil),             // 1: buildbarn.runner.CreateSessionResponse
-	(*CreateSessionFailure)(nil),              // 2: buildbarn.runner.CreateSessionFailure
-	(*SessionRequest)(nil),                    // 3: buildbarn.runner.SessionRequest
-	(*ExecuteInPersistentWorkerRequest)(nil),  // 4: buildbarn.runner.ExecuteInPersistentWorkerRequest
-	(*ExecuteInPersistentWorkerResponse)(nil), // 5: buildbarn.runner.ExecuteInPersistentWorkerResponse
-	nil,                           // 6: buildbarn.runner.CreateSessionRequest.EnvironmentVariablesEntry
-	(*durationpb.Duration)(nil),   // 7: google.protobuf.Duration
-	(*anypb.Any)(nil),             // 8: google.protobuf.Any
-	(*CheckReadinessRequest)(nil), // 9: buildbarn.runner.CheckReadinessRequest
-	(*emptypb.Empty)(nil),         // 10: google.protobuf.Empty
+	(CreateSessionRequest_Protocol)(0),        // 0: buildbarn.runner.CreateSessionRequest.Protocol
+	(*CreateSessionRequest)(nil),              // 1: buildbarn.runner.CreateSessionRequest
+	(*CreateSessionResponse)(nil),             // 2: buildbarn.runner.CreateSessionResponse
+	(*CreateSessionFailure)(nil),              // 3: buildbarn.runner.CreateSessionFailure
+	(*SessionRequest)(nil),                    // 4: buildbarn.runner.SessionRequest
+	(*ExecuteInPersistentWorkerRequest)(nil),  // 5: buildbarn.runner.ExecuteInPersistentWorkerRequest
+	(*ExecuteInPersistentWorkerResponse)(nil), // 6: buildbarn.runner.ExecuteInPersistentWorkerResponse
+	nil,                           // 7: buildbarn.runner.CreateSessionRequest.EnvironmentVariablesEntry
+	(*durationpb.Duration)(nil),   // 8: google.protobuf.Duration
+	(*anypb.Any)(nil),             // 9: google.protobuf.Any
+	(*CheckReadinessRequest)(nil), // 10: buildbarn.runner.CheckReadinessRequest
+	(*emptypb.Empty)(nil),         // 11: google.protobuf.Empty
 }
 var file_github_com_buildbarn_bb_remote_execution_pkg_proto_runner_persistent_runner_proto_depIdxs = []int32{
-	6,  // 0: buildbarn.runner.CreateSessionRequest.environment_variables:type_name -> buildbarn.runner.CreateSessionRequest.EnvironmentVariablesEntry
-	7,  // 1: buildbarn.runner.CreateSessionResponse.lease_duration:type_name -> google.protobuf.Duration
-	8,  // 2: buildbarn.runner.ExecuteInPersistentWorkerResponse.resource_usage:type_name -> google.protobuf.Any
-	9,  // 3: buildbarn.runner.PersistentRunner.CheckReadiness:input_type -> buildbarn.runner.CheckReadinessRequest
-	0,  // 4: buildbarn.runner.PersistentRunner.CreateSession:input_type -> buildbarn.runner.CreateSessionRequest
-	4,  // 5: buildbarn.runner.PersistentRunner.ExecuteInPersistentWorker:input_type -> buildbarn.runner.ExecuteInPersistentWorkerRequest
-	3,  // 6: buildbarn.runner.PersistentRunner.RenewSession:input_type -> buildbarn.runner.SessionRequest
-	3,  // 7: buildbarn.runner.PersistentRunner.CloseSession:input_type -> buildbarn.runner.SessionRequest
-	10, // 8: buildbarn.runner.PersistentRunner.CheckReadiness:output_type -> google.protobuf.Empty
-	1,  // 9: buildbarn.runner.PersistentRunner.CreateSession:output_type -> buildbarn.runner.CreateSessionResponse
-	5,  // 10: buildbarn.runner.PersistentRunner.ExecuteInPersistentWorker:output_type -> buildbarn.runner.ExecuteInPersistentWorkerResponse
-	10, // 11: buildbarn.runner.PersistentRunner.RenewSession:output_type -> google.protobuf.Empty
-	10, // 12: buildbarn.runner.PersistentRunner.CloseSession:output_type -> google.protobuf.Empty
-	8,  // [8:13] is the sub-list for method output_type
-	3,  // [3:8] is the sub-list for method input_type
-	3,  // [3:3] is the sub-list for extension type_name
-	3,  // [3:3] is the sub-list for extension extendee
-	0,  // [0:3] is the sub-list for field type_name
+	7,  // 0: buildbarn.runner.CreateSessionRequest.environment_variables:type_name -> buildbarn.runner.CreateSessionRequest.EnvironmentVariablesEntry
+	0,  // 1: buildbarn.runner.CreateSessionRequest.protocol:type_name -> buildbarn.runner.CreateSessionRequest.Protocol
+	8,  // 2: buildbarn.runner.CreateSessionResponse.lease_duration:type_name -> google.protobuf.Duration
+	9,  // 3: buildbarn.runner.ExecuteInPersistentWorkerResponse.resource_usage:type_name -> google.protobuf.Any
+	10, // 4: buildbarn.runner.PersistentRunner.CheckReadiness:input_type -> buildbarn.runner.CheckReadinessRequest
+	1,  // 5: buildbarn.runner.PersistentRunner.CreateSession:input_type -> buildbarn.runner.CreateSessionRequest
+	5,  // 6: buildbarn.runner.PersistentRunner.ExecuteInPersistentWorker:input_type -> buildbarn.runner.ExecuteInPersistentWorkerRequest
+	4,  // 7: buildbarn.runner.PersistentRunner.RenewSession:input_type -> buildbarn.runner.SessionRequest
+	4,  // 8: buildbarn.runner.PersistentRunner.CloseSession:input_type -> buildbarn.runner.SessionRequest
+	11, // 9: buildbarn.runner.PersistentRunner.CheckReadiness:output_type -> google.protobuf.Empty
+	2,  // 10: buildbarn.runner.PersistentRunner.CreateSession:output_type -> buildbarn.runner.CreateSessionResponse
+	6,  // 11: buildbarn.runner.PersistentRunner.ExecuteInPersistentWorker:output_type -> buildbarn.runner.ExecuteInPersistentWorkerResponse
+	11, // 12: buildbarn.runner.PersistentRunner.RenewSession:output_type -> google.protobuf.Empty
+	11, // 13: buildbarn.runner.PersistentRunner.CloseSession:output_type -> google.protobuf.Empty
+	9,  // [9:14] is the sub-list for method output_type
+	4,  // [4:9] is the sub-list for method input_type
+	4,  // [4:4] is the sub-list for extension type_name
+	4,  // [4:4] is the sub-list for extension extendee
+	0,  // [0:4] is the sub-list for field type_name
 }
 
 func init() {
@@ -460,13 +530,14 @@ func file_github_com_buildbarn_bb_remote_execution_pkg_proto_runner_persistent_r
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_github_com_buildbarn_bb_remote_execution_pkg_proto_runner_persistent_runner_proto_rawDesc), len(file_github_com_buildbarn_bb_remote_execution_pkg_proto_runner_persistent_runner_proto_rawDesc)),
-			NumEnums:      0,
+			NumEnums:      1,
 			NumMessages:   7,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
 		GoTypes:           file_github_com_buildbarn_bb_remote_execution_pkg_proto_runner_persistent_runner_proto_goTypes,
 		DependencyIndexes: file_github_com_buildbarn_bb_remote_execution_pkg_proto_runner_persistent_runner_proto_depIdxs,
+		EnumInfos:         file_github_com_buildbarn_bb_remote_execution_pkg_proto_runner_persistent_runner_proto_enumTypes,
 		MessageInfos:      file_github_com_buildbarn_bb_remote_execution_pkg_proto_runner_persistent_runner_proto_msgTypes,
 	}.Build()
 	File_github_com_buildbarn_bb_remote_execution_pkg_proto_runner_persistent_runner_proto = out.File

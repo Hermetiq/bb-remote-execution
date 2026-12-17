@@ -34,6 +34,17 @@ service PersistentRunner {
 }
 
 message CreateSessionRequest {
+  // Encoding of the messages that are exchanged with the process through its
+  // standard input and output.
+  enum Protocol {
+    // Protobuf messages that are preceded by their varint-encoded length.
+    PROTO = 0;
+
+    // JSON objects that are separated by newlines, using the canonical JSON
+    // mapping of Protobuf.
+    JSON = 1;
+  }
+
   repeated string arguments = 1;
   map<string, string> environment_variables = 2;
   string working_directory = 3;
@@ -47,6 +58,9 @@ message CreateSessionRequest {
   // the caller can pass this to CloseSession to ensure that there is none. If
   // not set, the runner generates one.
   string session_id = 8;
+
+  // Protocol that the process uses.
+  Protocol protocol = 9;
 }
 
 message CreateSessionResponse {
@@ -71,15 +85,24 @@ message SessionRequest {
 
 message ExecuteInPersistentWorkerRequest {
   string session_id = 1;
-  // WorkRequest serialized by bb_worker, without the varint length prefix.
+  // WorkRequest serialized by bb_worker using the protocol of the session,
+  // without the varint length prefix or trailing newline.
   bytes serialized_work_request = 2;
 }
 
 message ExecuteInPersistentWorkerResponse {
-  // WorkResponse from the compiler, without the varint length prefix.
+  // WorkResponse from the compiler, serialized using the protocol of the
+  // session, without the varint length prefix or trailing newline.
   bytes serialized_work_response = 1;
 
   // Resources used by the worker process while it ran this request. Empty on
   // platforms where this cannot be measured.
   repeated google.protobuf.Any resource_usage = 2;
+
+  // Amount of memory that the worker process and its children were using
+  // when the request completed, excluding memory that the kernel can reclaim
+  // (e.g., files that are mapped into memory). bb_worker uses this to
+  // determine whether the process can be kept while it is idle. Zero on
+  // platforms where this cannot be measured.
+  uint64 unreclaimable_memory_size_bytes = 3;
 }

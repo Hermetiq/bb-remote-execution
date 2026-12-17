@@ -374,6 +374,50 @@ func (x *InputRootResourceUsage) GetFilesRead() uint64 {
 	return 0
 }
 
+type PersistentWorkerResourceUsage struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RequestsCount uint64                 `protobuf:"varint,1,opt,name=requests_count,json=requestsCount,proto3" json:"requests_count,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PersistentWorkerResourceUsage) Reset() {
+	*x = PersistentWorkerResourceUsage{}
+	mi := &file_github_com_buildbarn_bb_remote_execution_pkg_proto_resourceusage_resourceusage_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PersistentWorkerResourceUsage) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PersistentWorkerResourceUsage) ProtoMessage() {}
+
+func (x *PersistentWorkerResourceUsage) ProtoReflect() protoreflect.Message {
+	mi := &file_github_com_buildbarn_bb_remote_execution_pkg_proto_resourceusage_resourceusage_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PersistentWorkerResourceUsage.ProtoReflect.Descriptor instead.
+func (*PersistentWorkerResourceUsage) Descriptor() ([]byte, []int) {
+	return file_github_com_buildbarn_bb_remote_execution_pkg_proto_resourceusage_resourceusage_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *PersistentWorkerResourceUsage) GetRequestsCount() uint64 {
+	if x != nil {
+		return x.RequestsCount
+	}
+	return 0
+}
+
 type MonetaryResourceUsage_Expense struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Currency      string                 `protobuf:"bytes,1,opt,name=currency,proto3" json:"currency,omitempty"`
@@ -384,7 +428,7 @@ type MonetaryResourceUsage_Expense struct {
 
 func (x *MonetaryResourceUsage_Expense) Reset() {
 	*x = MonetaryResourceUsage_Expense{}
-	mi := &file_github_com_buildbarn_bb_remote_execution_pkg_proto_resourceusage_resourceusage_proto_msgTypes[4]
+	mi := &file_github_com_buildbarn_bb_remote_execution_pkg_proto_resourceusage_resourceusage_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -396,7 +440,7 @@ func (x *MonetaryResourceUsage_Expense) String() string {
 func (*MonetaryResourceUsage_Expense) ProtoMessage() {}
 
 func (x *MonetaryResourceUsage_Expense) ProtoReflect() protoreflect.Message {
-	mi := &file_github_com_buildbarn_bb_remote_execution_pkg_proto_resourceusage_resourceusage_proto_msgTypes[4]
+	mi := &file_github_com_buildbarn_bb_remote_execution_pkg_proto_resourceusage_resourceusage_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -471,7 +515,9 @@ const file_github_com_buildbarn_bb_remote_execution_pkg_proto_resourceusage_reso
 	"\x14directories_resolved\x18\x01 \x01(\x04R\x13directoriesResolved\x12)\n" +
 	"\x10directories_read\x18\x02 \x01(\x04R\x0fdirectoriesRead\x12\x1d\n" +
 	"\n" +
-	"files_read\x18\x03 \x01(\x04R\tfilesReadBBZ@github.com/buildbarn/bb-remote-execution/pkg/proto/resourceusageb\x06proto3"
+	"files_read\x18\x03 \x01(\x04R\tfilesRead\"F\n" +
+	"\x1dPersistentWorkerResourceUsage\x12%\n" +
+	"\x0erequests_count\x18\x01 \x01(\x04R\rrequestsCountBBZ@github.com/buildbarn/bb-remote-execution/pkg/proto/resourceusageb\x06proto3"
 
 var (
 	file_github_com_buildbarn_bb_remote_execution_pkg_proto_resourceusage_resourceusage_proto_rawDescOnce sync.Once
@@ -485,21 +531,22 @@ func file_github_com_buildbarn_bb_remote_execution_pkg_proto_resourceusage_resou
 	return file_github_com_buildbarn_bb_remote_execution_pkg_proto_resourceusage_resourceusage_proto_rawDescData
 }
 
-var file_github_com_buildbarn_bb_remote_execution_pkg_proto_resourceusage_resourceusage_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
+var file_github_com_buildbarn_bb_remote_execution_pkg_proto_resourceusage_resourceusage_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
 var file_github_com_buildbarn_bb_remote_execution_pkg_proto_resourceusage_resourceusage_proto_goTypes = []any{
 	(*FilePoolResourceUsage)(nil),         // 0: buildbarn.resourceusage.FilePoolResourceUsage
 	(*POSIXResourceUsage)(nil),            // 1: buildbarn.resourceusage.POSIXResourceUsage
 	(*MonetaryResourceUsage)(nil),         // 2: buildbarn.resourceusage.MonetaryResourceUsage
 	(*InputRootResourceUsage)(nil),        // 3: buildbarn.resourceusage.InputRootResourceUsage
-	(*MonetaryResourceUsage_Expense)(nil), // 4: buildbarn.resourceusage.MonetaryResourceUsage.Expense
-	nil,                                   // 5: buildbarn.resourceusage.MonetaryResourceUsage.ExpensesEntry
-	(*durationpb.Duration)(nil),           // 6: google.protobuf.Duration
+	(*PersistentWorkerResourceUsage)(nil), // 4: buildbarn.resourceusage.PersistentWorkerResourceUsage
+	(*MonetaryResourceUsage_Expense)(nil), // 5: buildbarn.resourceusage.MonetaryResourceUsage.Expense
+	nil,                                   // 6: buildbarn.resourceusage.MonetaryResourceUsage.ExpensesEntry
+	(*durationpb.Duration)(nil),           // 7: google.protobuf.Duration
 }
 var file_github_com_buildbarn_bb_remote_execution_pkg_proto_resourceusage_resourceusage_proto_depIdxs = []int32{
-	6, // 0: buildbarn.resourceusage.POSIXResourceUsage.user_time:type_name -> google.protobuf.Duration
-	6, // 1: buildbarn.resourceusage.POSIXResourceUsage.system_time:type_name -> google.protobuf.Duration
-	5, // 2: buildbarn.resourceusage.MonetaryResourceUsage.expenses:type_name -> buildbarn.resourceusage.MonetaryResourceUsage.ExpensesEntry
-	4, // 3: buildbarn.resourceusage.MonetaryResourceUsage.ExpensesEntry.value:type_name -> buildbarn.resourceusage.MonetaryResourceUsage.Expense
+	7, // 0: buildbarn.resourceusage.POSIXResourceUsage.user_time:type_name -> google.protobuf.Duration
+	7, // 1: buildbarn.resourceusage.POSIXResourceUsage.system_time:type_name -> google.protobuf.Duration
+	6, // 2: buildbarn.resourceusage.MonetaryResourceUsage.expenses:type_name -> buildbarn.resourceusage.MonetaryResourceUsage.ExpensesEntry
+	5, // 3: buildbarn.resourceusage.MonetaryResourceUsage.ExpensesEntry.value:type_name -> buildbarn.resourceusage.MonetaryResourceUsage.Expense
 	4, // [4:4] is the sub-list for method output_type
 	4, // [4:4] is the sub-list for method input_type
 	4, // [4:4] is the sub-list for extension type_name
@@ -520,7 +567,7 @@ func file_github_com_buildbarn_bb_remote_execution_pkg_proto_resourceusage_resou
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_github_com_buildbarn_bb_remote_execution_pkg_proto_resourceusage_resourceusage_proto_rawDesc), len(file_github_com_buildbarn_bb_remote_execution_pkg_proto_resourceusage_resourceusage_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   6,
+			NumMessages:   7,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

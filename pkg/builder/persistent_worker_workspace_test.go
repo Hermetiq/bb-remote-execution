@@ -566,6 +566,61 @@ func TestPersistentWorkerWorkspaceVirtualToolFileReplaced(test *testing.T) {
 	}
 }
 
+func TestPersistentWorkerWorkspaceVirtualFileQuota(test *testing.T) {
+	// Files that were created by an action should no longer count toward
+	// the quota once the workspace has been cleaned, as opposed to ones
+	// that the compiler stored in its temporary directory.
+	storage := newPersistentWorkspaceTestStorage(test)
+	allocator := virtual.NewFUSEHandleAllocator(random.FastThreadSafeGenerator)
+	setAttributes := func(virtual.AttributesMask, *virtual.Attributes) {}
+	symlinks := virtual.NewHandleAllocatingSymlinkFactory(virtual.NewBaseSymlinkFactory(setAttributes), allocator.New(), path.UNIXFormat)
+	devices := virtual.NewHandleAllocatingCharacterDeviceFactory(virtual.BaseCharacterDeviceFactory, allocator.New())
+	rootDirectory := virtual.NewInMemoryPrepopulatedDirectory(nil, symlinks, nil, allocator, sort.Sort, func(string) bool { return false }, clock.SystemClock, virtual.CaseSensitiveComponentNormalizer, setAttributes, virtual.NoNamedAttributesFactory)
+	buildDirectory := builder.NewVirtualBuildDirectory(rootDirectory, storage.fetcher, storage.readInfo, storage.uploader, symlinks, devices, allocator, setAttributes, clock.SystemClock)
+	ctrl := gomock.NewController(test)
+	basePool := mock.NewMockFilePool(ctrl)
+	basePool.EXPECT().NewFile(pool.ZeroHoleSource, uint64(0)).DoAndReturn(func(pool.HoleSource, uint64) (filesystem.FileReadWriter, error) {
+		file := mock.NewMockFileReadWriter(ctrl)
+		file.EXPECT().WriteAt(gomock.Any(), gomock.Any()).DoAndReturn(func(p []byte, offset int64) (int, error) { return len(p), nil }).AnyTimes()
+		file.EXPECT().Close().Return(nil)
+		return file, nil
+	}).Times(2)
+	filePool := pool.NewQuotaEnforcingFilePool(basePool, 100, 1000)
+	var nextID atomic.Uint64
+	workspace, err := builder.NewPersistentWorkerWorkspace(context.Background(), builder.NewSharedBuildDirectoryCreator(builder.NewRootBuildDirectoryCreator(buildDirectory), &nextID, false), filePool, "work", []string{"work/compiler"}, nil)
+	require.NoError(test, err)
+	toolFile := &remoteexecution.FileNode{Name: "compiler", Digest: storage.addBytes([]byte("compiler")).GetProto(), IsExecutable: true}
+	rootDigest := storage.addDirectory(&remoteexecution.Directory{Directories: []*remoteexecution.DirectoryNode{
+		{Name: "work", Digest: storage.addDirectory(&remoteexecution.Directory{Files: []*remoteexecution.FileNode{toolFile}}).GetProto()},
+	}})
+	lease, err := workspace.Prepare(context.Background(), rootDigest, persistentWorkspaceTestOutputs(test, "work"))
+	require.NoError(test, err)
+	require.Zero(test, filePool.GetUtilization())
+
+	writeFile := func(sizeBytes int, pathname ...string) {
+		directory := rootDirectory
+		for _, name := range append([]string{workspace.GetBuildDirectoryPath().GetUNIXString()}, pathname[:len(pathname)-1]...) {
+			child, err := directory.LookupChild(path.MustNewComponent(name))
+			require.NoError(test, err)
+			directory, _ = child.GetPair()
+		}
+		var attributes virtual.Attributes
+		leaf, _, _, openStatus := directory.VirtualOpenChild(context.Background(), path.MustNewComponent(pathname[len(pathname)-1]), virtual.ShareMaskWrite, &virtual.Attributes{}, nil, 0, &attributes)
+		require.Equal(test, virtual.StatusOK, openStatus)
+		_, writeStatus := leaf.VirtualWrite(context.Background(), make([]byte, sizeBytes), 0)
+		require.Equal(test, virtual.StatusOK, writeStatus)
+		leaf.VirtualClose(virtual.ShareMaskWrite)
+	}
+	writeFile(700, "root", "work", "out", "result")
+	writeFile(200, "tmp", "cache")
+	require.InDelta(test, 0.9, filePool.GetUtilization(), 0.001)
+	require.NoError(test, lease.Clean())
+	require.InDelta(test, 0.2, filePool.GetUtilization(), 0.001)
+	lease.Release()
+	require.NoError(test, workspace.Close(context.Background(), func(context.Context) error { return nil }))
+	require.Zero(test, filePool.GetUtilization())
+}
+
 type persistentWorkspaceHookDirectory struct {
 	builder.BuildDirectory
 	logger util.ErrorLogger

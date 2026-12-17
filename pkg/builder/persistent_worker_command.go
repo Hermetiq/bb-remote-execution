@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
-	"encoding/hex"
 	"maps"
 	"path"
 	"slices"
@@ -19,6 +18,7 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -28,6 +28,7 @@ type PersistentWorkerCommand struct {
 	Arguments            []string
 	EnvironmentVariables map[string]string
 	WorkingDirectory     string
+	Protocol             runner_pb.CreateSessionRequest_Protocol
 	CompatibilityKey     [sha256.Size]byte
 	requestArguments     []string
 	inputs               []*worker_pb.Input
@@ -37,13 +38,18 @@ type PersistentWorkerCommand struct {
 
 // NewPersistentWorkerCommand prepares an REv2 command for singleplex execution.
 //
-// The caller must resolve the platform and check worker protocol support.
+// The caller must resolve the platform. Worker protocols that are not
+// supported cause an error to be returned.
 // Inputs must contain the complete file manifest, keyed by canonical
 // input-root-relative paths, with tool files marked by bazel_tool_input.
 // A nil platform or missing marked tools returns (nil, nil).
 func NewPersistentWorkerCommand(platform *remoteexecution.Platform, command *remoteexecution.Command, digestFunction digest.Function, inputs map[string]*remoteexecution.FileNode, environmentVariables map[string]string) (*PersistentWorkerCommand, error) {
 	if platform == nil {
 		return nil, nil
+	}
+	protocol, ok := getPersistentWorkerProtocol(platform)
+	if !ok {
+		return nil, status.Error(codes.InvalidArgument, "Unsupported persistent worker protocol")
 	}
 	if len(command.GetArguments()) == 0 || command.Arguments[0] == "" {
 		return nil, status.Error(codes.InvalidArgument, "Missing persistent worker executable")
@@ -59,6 +65,7 @@ func NewPersistentWorkerCommand(platform *remoteexecution.Platform, command *rem
 		Arguments:            []string{command.Arguments[0]},
 		EnvironmentVariables: map[string]string{},
 		WorkingDirectory:     workingDirectory,
+		Protocol:             protocol,
 		inputPaths:           map[string]struct{}{},
 	}
 	for _, argument := range command.Arguments[1:] {
@@ -89,11 +96,12 @@ func NewPersistentWorkerCommand(platform *remoteexecution.Platform, command *rem
 		if _, err := digestFunction.NewDigestFromProto(file.GetDigest()); err != nil {
 			return nil, util.StatusWrapf(err, "Invalid digest for input %q", inputPath)
 		}
-		hashBytes, err := hex.DecodeString(file.Digest.Hash)
-		if err != nil {
-			return nil, err
-		}
-		prepared.inputs = append(prepared.inputs, &worker_pb.Input{Path: inputPath, Digest: hashBytes})
+		prepared.inputs = append(prepared.inputs, &worker_pb.Input{
+			Path: inputPath,
+			// Bazel provides workers with the hexadecimal
+			// representation of the hash, not the hash itself.
+			Digest: []byte(file.Digest.Hash),
+		})
 		prepared.inputPaths[inputPath] = struct{}{}
 		for _, property := range file.GetNodeProperties().GetProperties() {
 			if property.GetName() == "bazel_tool_input" {
@@ -119,6 +127,27 @@ func NewPersistentWorkerCommand(platform *remoteexecution.Platform, command *rem
 	return prepared, nil
 }
 
+// getPersistentWorkerProtocol returns the protocol that is used by the
+// worker. The second return value is false if it is not supported.
+func getPersistentWorkerProtocol(platform *remoteexecution.Platform) (runner_pb.CreateSessionRequest_Protocol, bool) {
+	for _, property := range platform.GetProperties() {
+		if property.GetName() == "persistentWorkerProtocol" {
+			switch property.GetValue() {
+			case "", "proto":
+				return runner_pb.CreateSessionRequest_PROTO, true
+			case "json":
+				return runner_pb.CreateSessionRequest_JSON, true
+			default:
+				return 0, false
+			}
+		}
+	}
+	return runner_pb.CreateSessionRequest_PROTO, true
+}
+
+// computePersistentWorkerCompatibilityKey computes a key that is identical
+// for actions that can be executed by the same process. The protocol is
+// covered by the platform.
 func computePersistentWorkerCompatibilityKey(prepared *PersistentWorkerCommand, platform *remoteexecution.Platform, digestFunction digest.Function, toolDirectory *remoteexecution.Directory) ([sha256.Size]byte, error) {
 	canonicalCommand := &remoteexecution.Command{
 		Arguments:        prepared.Arguments,
@@ -158,11 +187,19 @@ func computePersistentWorkerCompatibilityKey(prepared *PersistentWorkerCommand, 
 	return sha256.Sum256(keyBytes), nil
 }
 
+// isPersistentWorkerFlagFile returns whether an argument is part of the
+// request, as opposed to being an argument with which the worker is started.
+// It is equivalent to FLAG_FILE_PATTERN in Bazel's WorkerParser. This means
+// that it also returns true for arguments starting with "@" that are not
+// expanded, such as labels. These tend to differ between actions, which
+// would prevent workers from being reused if they were startup arguments.
 func isPersistentWorkerFlagFile(argument string) bool {
-	return (len(argument) > 1 && strings.HasPrefix(argument, "@") &&
-		!strings.HasPrefix(argument, "@@") && !strings.Contains(argument, "//")) ||
-		(strings.HasPrefix(argument, "--flagfile=") && len(argument) > len("--flagfile=")) ||
-		(strings.HasPrefix(argument, "-flagfile=") && len(argument) > len("-flagfile="))
+	for _, prefix := range []string{"@", "--flagfile=", "-flagfile="} {
+		if len(argument) > len(prefix) && strings.HasPrefix(argument, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func validPersistentWorkerInputPath(inputPath string) bool {
@@ -222,7 +259,14 @@ func (prepared *PersistentWorkerCommand) NewExecuteInPersistentWorkerRequest(ctx
 			return nil, err
 		}
 	}
-	serialized, err := proto.Marshal(request)
+	var serialized []byte
+	var err error
+	if prepared.Protocol == runner_pb.CreateSessionRequest_JSON {
+		// Like Bazel, omit fields that are set to their default value.
+		serialized, err = protojson.Marshal(request)
+	} else {
+		serialized, err = proto.Marshal(request)
+	}
 	if err != nil {
 		return nil, util.StatusWrap(err, "Failed to serialize persistent work request")
 	}
@@ -232,12 +276,20 @@ func (prepared *PersistentWorkerCommand) NewExecuteInPersistentWorkerRequest(ctx
 // DecodePersistentWorkerResponse decodes and validates a response to a work request.
 // A nonzero compiler exit code is a valid response, not an error.
 // The caller must retire the session if decoding or protocol validation fails.
-func DecodePersistentWorkerResponse(response *runner_pb.ExecuteInPersistentWorkerResponse) (*worker_pb.WorkResponse, error) {
+func DecodePersistentWorkerResponse(response *runner_pb.ExecuteInPersistentWorkerResponse, protocol runner_pb.CreateSessionRequest_Protocol) (*worker_pb.WorkResponse, error) {
 	if response == nil {
 		return nil, status.Error(codes.DataLoss, "Missing persistent work response")
 	}
 	workResponse := &worker_pb.WorkResponse{}
-	if err := proto.Unmarshal(response.SerializedWorkResponse, workResponse); err != nil {
+	var err error
+	if protocol == runner_pb.CreateSessionRequest_JSON {
+		// Unknown fields must be ignored. See
+		// https://bazel.build/remote/creating#work-responses
+		err = protojson.UnmarshalOptions{DiscardUnknown: true}.Unmarshal(response.SerializedWorkResponse, workResponse)
+	} else {
+		err = proto.Unmarshal(response.SerializedWorkResponse, workResponse)
+	}
+	if err != nil {
 		return nil, util.StatusWrapWithCode(err, codes.DataLoss, "Invalid persistent work response")
 	}
 	if workResponse.RequestId != 0 || workResponse.WasCancelled {

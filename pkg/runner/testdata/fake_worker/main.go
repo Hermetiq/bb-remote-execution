@@ -4,11 +4,15 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"math"
 	"os"
+	"os/exec"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -18,12 +22,32 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+// allocatedMemory is global to prevent it from being garbage collected.
+var allocatedMemory []byte
+
 // Fake worker binary to process test requests.
 func main() {
 	mode := flag.String("mode", "echo", "Fake worker behavior")
 	persistent := flag.Bool("persistent_worker", false, "Use the persistent worker protocol")
+	wrap := flag.Bool("wrap", false, "Run the worker as a child process, like launcher scripts do")
 	flag.Parse()
-	if *mode == "proto" && !*persistent {
+	if *wrap {
+		command := exec.Command(os.Args[0], "--mode="+*mode, fmt.Sprintf("--persistent_worker=%t", *persistent))
+		command.Stdin, command.Stdout, command.Stderr = os.Stdin, os.Stdout, os.Stderr
+		if err := command.Start(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Fprintf(os.Stderr, "child %d\n", command.Process.Pid)
+		if *mode == "wrapper-exit" {
+			os.Exit(1)
+		}
+		if err := command.Wait(); err != nil {
+			os.Exit(1)
+		}
+		return
+	}
+	if (*mode == "proto" || *mode == "json") && !*persistent {
 		fmt.Fprintln(os.Stderr, "Expected --persistent_worker")
 		os.Exit(1)
 	}
@@ -36,7 +60,12 @@ func main() {
 func run(mode string) error {
 	workerID := uuid.NewString()
 	switch mode {
-	case "echo", "burn-cpu", "proto", "wait", "exit", "exit-259", "truncated", "invalid-length", "oversized", "close-stdin":
+	case "stuck", "wrapper-exit":
+		// Ignore that standard input gets closed, like a compiler that
+		// is still working on a request.
+		time.Sleep(time.Hour)
+		return nil
+	case "allocate", "echo", "burn-cpu", "json", "proto", "stderr", "wait", "exit", "exit-259", "truncated", "invalid-length", "oversized", "close-stdin":
 	case "exit-idle":
 		return nil
 	case "exit-startup":
@@ -61,6 +90,9 @@ func run(mode string) error {
 		return nil
 	}
 	stdin := bufio.NewReader(os.Stdin)
+	if mode == "json" {
+		return runJSON(workerID, stdin)
+	}
 	for requestIndex := 1; ; requestIndex++ {
 		size, err := binary.ReadUvarint(stdin)
 		if err == io.EOF {
@@ -75,6 +107,16 @@ func run(mode string) error {
 		}
 		response := append(fmt.Appendf(nil, "%s:%d:", workerID, requestIndex), request...)
 		switch mode {
+		case "allocate":
+			// The request contains the number of mebibytes of memory
+			// that should be in use after completing the request.
+			mebibytes, err := strconv.Atoi(string(request))
+			if err != nil {
+				return err
+			}
+			allocatedMemory = nil
+			debug.FreeOSMemory()
+			allocatedMemory = bytes.Repeat([]byte{1}, mebibytes<<20)
 		case "burn-cpu":
 			// The request contains the number of milliseconds of CPU
 			// time to consume.
@@ -89,14 +131,17 @@ func run(mode string) error {
 			if err := proto.Unmarshal(request, workRequest); err != nil {
 				return err
 			}
-			workResponse := &worker_pb.WorkResponse{RequestId: workRequest.RequestId, Output: workerID}
-			if err := compile(workRequest.Arguments); err != nil {
-				workResponse.ExitCode = 1
-				workResponse.Output += "\n" + err.Error()
-			}
-			response, err = proto.Marshal(workResponse)
+			exitCode, output := handleWorkRequest(workerID, workRequest.Arguments)
+			response, err = proto.Marshal(&worker_pb.WorkResponse{
+				RequestId: workRequest.RequestId, ExitCode: int32(exitCode), Output: output,
+			})
 			if err != nil {
 				return err
+			}
+		case "stderr":
+			fmt.Fprintf(os.Stderr, "Output of request %d \xff\n", requestIndex)
+			if string(request) == "exit" {
+				os.Exit(1)
 			}
 		case "wait":
 			fmt.Fprintln(os.Stderr, "Request received")
@@ -131,6 +176,51 @@ func run(mode string) error {
 			return err
 		}
 	}
+}
+
+// runJSON implements the JSON worker protocol without using any Protobuf
+// libraries, as is the case for workers that are written in JavaScript.
+func runJSON(workerID string, stdin *bufio.Reader) error {
+	for {
+		// Every request must be on a line of its own.
+		line, err := stdin.ReadBytes('\n')
+		if err == io.EOF && len(line) == 0 {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var request struct {
+			Arguments []string `json:"arguments"`
+			Inputs    []struct {
+				Path   string `json:"path"`
+				Digest []byte `json:"digest"`
+			} `json:"inputs"`
+		}
+		if err := json.Unmarshal(line, &request); err != nil {
+			return err
+		}
+		for _, input := range request.Inputs {
+			if hash, err := hex.DecodeString(string(input.Digest)); err != nil || input.Path == "" || len(hash) == 0 {
+				return fmt.Errorf("invalid input %#v", input)
+			}
+		}
+		exitCode, output := handleWorkRequest(workerID, request.Arguments)
+		response, err := json.Marshal(map[string]any{"exitCode": exitCode, "output": output, "unknownField": true})
+		if err != nil {
+			return err
+		}
+		if _, err := os.Stdout.Write(append(response, '\n')); err != nil {
+			return err
+		}
+	}
+}
+
+func handleWorkRequest(workerID string, arguments []string) (int, string) {
+	if err := compile(arguments); err != nil {
+		return 1, workerID + "\n" + err.Error()
+	}
+	return 0, workerID
 }
 
 func compile(arguments []string) error {

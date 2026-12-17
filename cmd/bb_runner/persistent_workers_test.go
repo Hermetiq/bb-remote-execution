@@ -81,3 +81,25 @@ func TestPersistentRunnerConfigurationEnabled(test *testing.T) {
 	_, err = server.CheckReadiness(context.Background(), &runner_pb.CheckReadinessRequest{Path: "required"})
 	require.Error(test, err)
 }
+
+func TestGetGRPCServersConfiguration(test *testing.T) {
+	configuration := &bb_runner.ApplicationConfiguration{
+		GrpcServers: []*grpc_configuration.ServerConfiguration{
+			{},
+			{MaximumReceivedMessageSizeBytes: 123},
+		},
+	}
+	getLimits := func() (limits []int64) {
+		for _, server := range getGRPCServersConfiguration(configuration) {
+			limits = append(limits, server.MaximumReceivedMessageSizeBytes)
+		}
+		return limits
+	}
+
+	// The default should only be raised if persistent workers are enabled,
+	// and not override explicit limits.
+	require.Equal(test, []int64{0, 123}, getLimits())
+	configuration.PersistentWorkers = &bb_runner.PersistentWorkersConfiguration{}
+	require.Equal(test, []int64{64 * 1024 * 1024, 123}, getLimits())
+	require.Zero(test, configuration.GrpcServers[0].MaximumReceivedMessageSizeBytes)
+}

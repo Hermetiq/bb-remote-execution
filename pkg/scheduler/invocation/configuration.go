@@ -13,13 +13,18 @@ func NewKeyExtractorFromConfiguration(configuration *pb.InvocationKeyExtractorCo
 	if configuration == nil {
 		return nil, status.Error(codes.InvalidArgument, "No invocation key extractor coniguration provided")
 	}
-	switch configuration.Kind.(type) {
+	switch kind := configuration.Kind.(type) {
 	case *pb.InvocationKeyExtractorConfiguration_ToolInvocationId:
 		return ToolInvocationIDKeyExtractor, nil
 	case *pb.InvocationKeyExtractorConfiguration_CorrelatedInvocationsId:
 		return CorrelatedInvocationsIDKeyExtractor, nil
 	case *pb.InvocationKeyExtractorConfiguration_AuthenticationMetadata:
 		return AuthenticationMetadataKeyExtractor, nil
+	case *pb.InvocationKeyExtractorConfiguration_PlatformPropertyName:
+		if kind.PlatformPropertyName == "" {
+			return nil, status.Error(codes.InvalidArgument, "No platform property name provided")
+		}
+		return NewPlatformPropertyKeyExtractor(kind.PlatformPropertyName), nil
 	default:
 		return nil, status.Error(codes.InvalidArgument, "Configuration did not contain a supported invocation key extractor type")
 	}

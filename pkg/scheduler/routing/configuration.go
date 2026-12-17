@@ -64,6 +64,19 @@ func NewActionRouterFromConfiguration(configuration *pb.ActionRouterConfiguratio
 			}
 		}
 		return actionRouter, nil
+	case *pb.ActionRouterConfiguration_PlatformPropertyPresence:
+		if len(kind.PlatformPropertyPresence.PlatformPropertyNames) == 0 {
+			return nil, status.Error(codes.InvalidArgument, "No platform property names provided")
+		}
+		presentActionRouter, err := NewActionRouterFromConfiguration(kind.PlatformPropertyPresence.PresentActionRouter, previousExecutionStatsStore, grpcClientFactory, dependenciesGroup)
+		if err != nil {
+			return nil, util.StatusWrap(err, "Failed to create action router for actions with platform properties")
+		}
+		absentActionRouter, err := NewActionRouterFromConfiguration(kind.PlatformPropertyPresence.AbsentActionRouter, previousExecutionStatsStore, grpcClientFactory, dependenciesGroup)
+		if err != nil {
+			return nil, util.StatusWrap(err, "Failed to create action router for actions without platform properties")
+		}
+		return NewPlatformPropertyPresenceActionRouter(kind.PlatformPropertyPresence.PlatformPropertyNames, presentActionRouter, absentActionRouter), nil
 	case *pb.ActionRouterConfiguration_Remote:
 		client, err := grpcClientFactory.NewClientFromConfiguration(kind.Remote.GrpcClient, dependenciesGroup)
 		if err != nil {

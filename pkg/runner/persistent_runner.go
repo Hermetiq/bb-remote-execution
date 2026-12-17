@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,8 +24,9 @@ import (
 )
 
 type persistentRunnerSession struct {
-	process *PersistentWorkerProcess
-	logExit func()
+	process    *PersistentWorkerProcess
+	stderrPath string
+	logExit    func()
 	// Expiration of the session's lease. These are only set if the
 	// runner uses leases. The timer is not stopped while the session
 	// is busy or gets renewed. It is rescheduled when it fires early.
@@ -40,6 +42,11 @@ type persistentRunnerSession struct {
 // closedSessionIDRetention is the amount of time a runner remembers that a
 // session was closed before the request to create it arrived.
 const closedSessionIDRetention = time.Minute
+
+var persistentWorkerAdapterFactories = map[runner_pb.CreateSessionRequest_Protocol]PersistentWorkerAdapterFactory{
+	runner_pb.CreateSessionRequest_PROTO: NewProtoPersistentWorkerAdapter,
+	runner_pb.CreateSessionRequest_JSON:  NewJSONPersistentWorkerAdapter,
+}
 
 // persistentRunnerSessionCreation is a call to CreateSession that is in
 // progress.
@@ -132,6 +139,10 @@ func (server *PersistentRunner) CreateSession(ctx context.Context, request *runn
 	if err := ctx.Err(); err != nil {
 		return nil, status.FromContextError(err).Err()
 	}
+	adapterFactory, ok := persistentWorkerAdapterFactories[request.GetProtocol()]
+	if !ok {
+		return nil, status.Errorf(codes.InvalidArgument, "Unsupported persistent worker protocol %s", request.GetProtocol())
+	}
 	sessionID := request.GetSessionId()
 	if sessionID == "" {
 		generatedID, err := uuid.NewRandom()
@@ -211,7 +222,7 @@ func (server *PersistentRunner) CreateSession(ctx context.Context, request *runn
 		return nil, util.StatusWrap(err, "Failed to open persistent worker stderr")
 	}
 	command.Stderr = stderr
-	process, err := StartPersistentWorkerProcess(command, server.maximumWorkResponseSizeBytes)
+	process, err := StartPersistentWorkerProcess(command, adapterFactory, server.maximumWorkResponseSizeBytes)
 	stderr.Close()
 	if err != nil {
 		return nil, util.StatusWrapWithCode(err, codes.Internal, "Failed to start persistent worker")
@@ -240,13 +251,18 @@ func (server *PersistentRunner) CreateSession(ctx context.Context, request *runn
 	}
 	select {
 	case <-process.Done():
-		return nil, status.Errorf(codes.Unavailable, "Persistent worker exited during startup: %v", process.Wait())
+		return nil, server.attachStderr(
+			status.Errorf(codes.Unavailable, "Persistent worker exited during startup: %v", process.Wait()),
+			request.GetProcessStderrPath(),
+			0,
+		)
 	default:
 	}
 	session := &persistentRunnerSession{
-		process: process,
-		logExit: sync.OnceFunc(func() { server.logWorkerExit(process, request) }),
-		done:    make(chan struct{}),
+		process:    process,
+		stderrPath: request.GetProcessStderrPath(),
+		logExit:    sync.OnceFunc(func() { server.logWorkerExit(process, request) }),
+		done:       make(chan struct{}),
 	}
 	server.sessions[sessionID] = session
 	retained = true
@@ -349,11 +365,26 @@ func (server *PersistentRunner) logWorkerExit(process *PersistentWorkerProcess, 
 	if err := process.Wait(); err != nil {
 		exitStatus = err.Error()
 	}
-	tail, err := server.readStderrTail(request.GetProcessStderrPath())
+	tail, err := server.readStderrTail(request.GetProcessStderrPath(), 0)
 	log.Printf("Persistent worker exited: executable=%q input_root=%q exit_status=%q stderr_tail=%q stderr_read_error=%v", request.Arguments[0], request.InputRootDirectory, exitStatus, tail, err)
 }
 
-func (server *PersistentRunner) readStderrTail(logPath string) ([]byte, error) {
+// attachStderr extends an error with the output that the worker wrote to
+// standard error after the provided offset. This is often the only
+// explanation for why a worker exited.
+func (server *PersistentRunner) attachStderr(err error, logPath string, minimumOffset int64) error {
+	tail, readError := server.readStderrTail(logPath, minimumOffset)
+	if readError != nil || len(tail) == 0 {
+		return err
+	}
+	statusProto := status.Convert(err).Proto()
+	// Protobuf strings must be valid UTF-8, while the output may not be.
+	// Truncating it may also have split up a character.
+	statusProto.Message += "\nStandard error of persistent worker:\n" + strings.ToValidUTF8(string(tail), "\uFFFD")
+	return status.ErrorProto(statusProto)
+}
+
+func (server *PersistentRunner) openStderr(logPath string) (filesystem.FileReader, error) {
 	resolver := buildDirectoryPathResolver{
 		stack: util.NewNonEmptyStack(filesystem.NopDirectoryCloser(server.localRunner.buildDirectory)),
 	}
@@ -364,7 +395,29 @@ func (server *PersistentRunner) readStderrTail(logPath string) ([]byte, error) {
 	if resolver.TerminalName == nil {
 		return nil, status.Error(codes.InvalidArgument, "Path resolves to a directory")
 	}
-	file, err := resolver.stack.Peek().OpenRead(*resolver.TerminalName)
+	return resolver.stack.Peek().OpenRead(*resolver.TerminalName)
+}
+
+// getStderrSize returns how much a worker has written to standard error, so
+// that output of subsequent requests can be told apart. If the size can't be
+// determined, all output is assumed to belong to the next request.
+func (server *PersistentRunner) getStderrSize(logPath string) int64 {
+	file, err := server.openStderr(logPath)
+	if err != nil {
+		return 0
+	}
+	defer file.Close()
+	size, err := file.Len()
+	if err != nil {
+		return 0
+	}
+	return size
+}
+
+// readStderrTail returns the last part of what a worker wrote to standard
+// error, excluding anything before the provided offset.
+func (server *PersistentRunner) readStderrTail(logPath string, minimumOffset int64) ([]byte, error) {
+	file, err := server.openStderr(logPath)
 	if err != nil {
 		return nil, err
 	}
@@ -374,7 +427,7 @@ func (server *PersistentRunner) readStderrTail(logPath string) ([]byte, error) {
 		return nil, err
 	}
 	const maximumStderrTailSizeBytes = 8 * 1024
-	tail := make([]byte, min(size, maximumStderrTailSizeBytes))
+	tail := make([]byte, max(0, min(size-minimumOffset, maximumStderrTailSizeBytes)))
 	count, err := file.ReadAt(tail, size-int64(len(tail)))
 	if err == io.EOF {
 		err = nil
@@ -426,6 +479,7 @@ func (server *PersistentRunner) ExecuteInPersistentWorker(ctx context.Context, r
 		server.lock.Unlock()
 	}()
 
+	stderrOffset := server.getStderrSize(session.stderrPath)
 	getResourceUsage := measurePersistentWorkerResourceUsage(session.process.command.Process.Pid)
 	response, err := session.process.Execute(ctx, request.SerializedWorkRequest)
 	if err != nil {
@@ -442,10 +496,18 @@ func (server *PersistentRunner) ExecuteInPersistentWorker(ctx context.Context, r
 			// hadn't been reaped when checking for this above.
 			return nil, status.Error(codes.NotFound, "Persistent worker process has already exited")
 		}
-		return nil, util.StatusWrapWithCode(err, codes.Unavailable, "Persistent worker exchange failed")
+		return nil, server.attachStderr(
+			util.StatusWrapWithCode(err, codes.Unavailable, "Persistent worker exchange failed"),
+			session.stderrPath,
+			stderrOffset,
+		)
 	}
-	executeResponse := &runner_pb.ExecuteInPersistentWorkerResponse{SerializedWorkResponse: response}
-	if resourceUsage := getResourceUsage(); resourceUsage != nil {
+	resourceUsage, memorySizeBytes := getResourceUsage()
+	executeResponse := &runner_pb.ExecuteInPersistentWorkerResponse{
+		SerializedWorkResponse:       response,
+		UnreclaimableMemorySizeBytes: uint64(memorySizeBytes),
+	}
+	if resourceUsage != nil {
 		// Failing to report resource usage must not discard the
 		// results of a request that completed successfully.
 		if message, err := anypb.New(resourceUsage); err == nil {

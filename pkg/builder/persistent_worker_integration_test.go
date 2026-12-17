@@ -115,7 +115,7 @@ func TestPersistentWorkerGRPCRoundTrip(t *testing.T) {
 		require.NoError(t, err)
 		response, err := client.ExecuteInPersistentWorker(ctx, request)
 		require.NoError(t, err)
-		workResponse, err := builder.DecodePersistentWorkerResponse(response)
+		workResponse, err := builder.DecodePersistentWorkerResponse(response, prepared.Protocol)
 		require.NoError(t, err)
 		require.Equal(t, test.exitCode, workResponse.ExitCode)
 		responseID, _, _ := strings.Cut(workResponse.Output, "\n")
@@ -142,4 +142,36 @@ func TestPersistentWorkerGRPCRoundTrip(t *testing.T) {
 	require.Error(t, err)
 	server.Stop()
 	require.NoError(t, <-serveDone)
+}
+
+type largeMessagePersistentRunner struct {
+	runner_pb.UnimplementedPersistentRunnerServer
+	responseSizeBytes int
+}
+
+func (r *largeMessagePersistentRunner) ExecuteInPersistentWorker(ctx context.Context, request *runner_pb.ExecuteInPersistentWorkerRequest) (*runner_pb.ExecuteInPersistentWorkerResponse, error) {
+	return &runner_pb.ExecuteInPersistentWorkerResponse{SerializedWorkResponse: make([]byte, r.responseSizeBytes)}, nil
+}
+
+// TestPersistentRunnerClientLargeResponse checks that bb_worker accepts
+// responses that bb_runner permits, even if they exceed gRPC's default
+// maximum message size of 4 MiB.
+func TestPersistentRunnerClientLargeResponse(t *testing.T) {
+	const responseSizeBytes = 5 * 1024 * 1024
+	listener := bufconn.Listen(1024 * 1024)
+	defer listener.Close()
+	server := grpc.NewServer()
+	runner_pb.RegisterPersistentRunnerServer(server, &largeMessagePersistentRunner{responseSizeBytes: responseSizeBytes})
+	defer server.Stop()
+	go server.Serve(listener)
+	connection, err := grpc.NewClient(
+		"passthrough:///persistent-runner",
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithContextDialer(func(ctx context.Context, address string) (net.Conn, error) { return listener.DialContext(ctx) }),
+	)
+	require.NoError(t, err)
+	defer connection.Close()
+	response, err := builder.NewPersistentRunnerClient(connection).ExecuteInPersistentWorker(context.Background(), &runner_pb.ExecuteInPersistentWorkerRequest{SessionId: "session"})
+	require.NoError(t, err)
+	require.Len(t, response.SerializedWorkResponse, responseSizeBytes)
 }

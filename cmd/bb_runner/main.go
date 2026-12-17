@@ -171,7 +171,7 @@ func main() {
 		}
 
 		if err := bb_grpc.NewServersFromConfigurationAndServe(
-			configuration.GrpcServers,
+			getGRPCServersConfiguration(&configuration),
 			func(s grpc.ServiceRegistrar) {
 				runner_pb.RegisterRunnerServer(s, r)
 				if persistentRunner != nil {

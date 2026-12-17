@@ -2,6 +2,7 @@ package builder
 
 import (
 	"context"
+	"log"
 	"math"
 	"sync"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/buildbarn/bb-remote-execution/pkg/filesystem/access"
 	"github.com/buildbarn/bb-remote-execution/pkg/filesystem/pool"
 	"github.com/buildbarn/bb-remote-execution/pkg/proto/remoteworker"
+	"github.com/buildbarn/bb-remote-execution/pkg/proto/resourceusage"
 	runner_pb "github.com/buildbarn/bb-remote-execution/pkg/proto/runner"
 	worker_pb "github.com/buildbarn/bb-remote-execution/pkg/proto/worker"
 	"github.com/buildbarn/bb-storage/pkg/cas"
@@ -23,6 +25,7 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
 
@@ -40,6 +43,7 @@ type PersistentBuildExecutor struct {
 	inputRootCharacterDevices      map[path.Component]filesystem.DeviceNumber
 	environmentVariables           map[string]string
 	forceUploadTreesAndDirectories bool
+	maximumInputFileCount          uint64
 
 	lock   sync.Mutex
 	closed bool
@@ -48,9 +52,10 @@ type PersistentBuildExecutor struct {
 // NewPersistentBuildExecutor creates an executor for one slot. The session
 // pool provides access to the runner's persistent workers. The directory
 // creator is only used to check that the runner can access directories
-// created by this slot. The caller must cancel and join active execution
-// before Close.
-func NewPersistentBuildExecutor(ordinary BuildExecutor, commandReader reader.Reader[*remoteexecution.Command], directoryFetcher re_cas.DirectoryFetcher, buildDirectoryCreator BuildDirectoryCreator, sessionPool *PersistentWorkerSessionPool, maximumWritableFileUploadDelay time.Duration, inputRootCharacterDevices map[path.Component]filesystem.DeviceNumber, environmentVariables map[string]string, forceUploadTreesAndDirectories bool) *PersistentBuildExecutor {
+// created by this slot. Actions whose input root contains more than
+// maximumInputFileCount files are delegated to the ordinary BuildExecutor.
+// The caller must cancel and join active execution before Close.
+func NewPersistentBuildExecutor(ordinary BuildExecutor, commandReader reader.Reader[*remoteexecution.Command], directoryFetcher re_cas.DirectoryFetcher, buildDirectoryCreator BuildDirectoryCreator, sessionPool *PersistentWorkerSessionPool, maximumWritableFileUploadDelay time.Duration, inputRootCharacterDevices map[path.Component]filesystem.DeviceNumber, environmentVariables map[string]string, forceUploadTreesAndDirectories bool, maximumInputFileCount uint64) *PersistentBuildExecutor {
 	sessionPool.addUser()
 	return &PersistentBuildExecutor{
 		ordinary:                       ordinary,
@@ -62,6 +67,7 @@ func NewPersistentBuildExecutor(ordinary BuildExecutor, commandReader reader.Rea
 		inputRootCharacterDevices:      inputRootCharacterDevices,
 		environmentVariables:           environmentVariables,
 		forceUploadTreesAndDirectories: forceUploadTreesAndDirectories,
+		maximumInputFileCount:          maximumInputFileCount,
 	}
 }
 
@@ -141,12 +147,15 @@ func (executor *PersistentBuildExecutor) Execute(ctx context.Context, filePool p
 		attachErrorToExecuteResponse(response, err)
 		return response
 	}
-	platform, err := getPersistentWorkerPlatform(action, command)
+	platform, isPersistentWorkerRequested, err := getPersistentWorkerPlatform(action, command)
 	if err != nil {
 		attachErrorToExecuteResponse(response, err)
 		return response
 	}
 	if platform == nil {
+		if isPersistentWorkerRequested {
+			persistentWorkerActionsUnsupported.Inc()
+		}
 		return executor.ordinary.Execute(ctx, filePool, monitor, digestFunction, request, executionStateUpdates)
 	}
 	if err := action.Timeout.CheckValid(); err != nil {
@@ -162,7 +171,11 @@ func (executor *PersistentBuildExecutor) Execute(ctx context.Context, filePool p
 		attachErrorToExecuteResponse(response, util.StatusWrap(err, "Failed to extract digest for input root"))
 		return response
 	}
-	inputs, err := readPersistentWorkerInputs(ctx, executor.directoryFetcher, inputRootDigest)
+	inputs, err := readPersistentWorkerInputs(ctx, executor.directoryFetcher, inputRootDigest, executor.maximumInputFileCount)
+	if err == errTooManyPersistentWorkerInputs {
+		persistentWorkerActionsTooManyInputFiles.Inc()
+		return executor.ordinary.Execute(ctx, filePool, monitor, digestFunction, request, executionStateUpdates)
+	}
 	if err != nil {
 		attachErrorToExecuteResponse(response, err)
 		return response
@@ -173,6 +186,7 @@ func (executor *PersistentBuildExecutor) Execute(ctx context.Context, filePool p
 		return response
 	}
 	if prepared == nil {
+		persistentWorkerActionsNoToolInputs.Inc()
 		return executor.ordinary.Execute(ctx, filePool, monitor, digestFunction, request, executionStateUpdates)
 	}
 	outputHierarchy, err := NewOutputHierarchy(command)
@@ -185,7 +199,10 @@ func (executor *PersistentBuildExecutor) Execute(ctx context.Context, filePool p
 		attachErrorToExecuteResponse(response, err)
 		return response
 	}
-	defer executor.sessionPool.release(session)
+	defer func() {
+		executor.sessionPool.release(session)
+		executor.sessionPool.enforceMemoryLimit(ctx)
+	}()
 	if session.workspace == nil {
 		session.workspace, err = NewPersistentWorkerWorkspace(executor.sessionPool.lifetimeContext, session.BuildDirectoryCreator, session.FilePool, prepared.WorkingDirectory, prepared.toolInputPaths, executor.inputRootCharacterDevices)
 		if err != nil {
@@ -197,6 +214,7 @@ func (executor *PersistentBuildExecutor) Execute(ctx context.Context, filePool p
 
 	var lease *PersistentWorkerWorkspaceLease
 	retire := true
+	retireReason := persistentWorkerStopReasonFailed
 	cleanupFailed := false
 	defer func() {
 		if ioError := session.workspace.GetIOError(); ioError != nil {
@@ -217,14 +235,33 @@ func (executor *PersistentBuildExecutor) Execute(ctx context.Context, filePool p
 		if err := session.Flush(ctx); err != nil {
 			attachFlushErrorToExecuteResponse(response, err)
 		}
+		if !retire {
+			// Free up space now, instead of when the session is used
+			// again. If this reveals that the session can't be used
+			// again, the results of this action are still valid.
+			if err := lease.Clean(); err != nil {
+				log.Printf("Stopping persistent worker, as its workspace could not be cleaned: %s", err)
+				retire = true
+			} else if getUtilization := session.GetFilePoolUtilization; getUtilization != nil && getUtilization() > maximumIdleFilePoolUtilization {
+				retire = true
+				retireReason = persistentWorkerStopReasonFileQuota
+			}
+		}
 		if lease != nil {
 			lease.Release()
 		}
 		if retire || session.workspace.context.Err() != nil {
 			session.retiring = true
 			if !cleanupFailed {
-				if err := session.retireWithTimeout(ctx); err != nil {
-					attachErrorToExecuteResponse(response, err)
+				if err := session.retireWithTimeout(ctx, retireReason); err != nil {
+					if status.ErrorProto(response.Status) != nil {
+						attachErrorToExecuteResponse(response, err)
+					} else {
+						// The session remains unusable until
+						// stopping it succeeds. The results of
+						// this action are not affected.
+						log.Printf("Failed to stop persistent worker: %s", err)
+					}
 				}
 			}
 		}
@@ -253,10 +290,14 @@ func (executor *PersistentBuildExecutor) Execute(ctx context.Context, filePool p
 	}
 	cancelExecution()
 	<-executionContext.Done()
-	attachExecutionResult(executionContext, response, workResponse.GetExitCode(), runResponse.GetResourceUsage(), executionError, session.workspace.GetIOError())
+	resourceUsage := runResponse.GetResourceUsage()
+	if message, err := anypb.New(&resourceusage.PersistentWorkerResourceUsage{RequestsCount: session.requestsCount}); err == nil {
+		resourceUsage = append(resourceUsage, message)
+	}
+	attachExecutionResult(executionContext, response, workResponse.GetExitCode(), resourceUsage, executionError, session.workspace.GetIOError())
 	if executionError != nil || session.workspace.context.Err() != nil {
 		cleanupContext, cancelCleanup := context.WithTimeout(context.WithoutCancel(ctx), executor.sessionPool.sessionCleanupTimeout)
-		err := session.stopProcess(cleanupContext)
+		err := session.stopProcess(cleanupContext, persistentWorkerStopReasonFailed)
 		cancelCleanup()
 		if err != nil {
 			cleanupFailed = true
@@ -265,6 +306,7 @@ func (executor *PersistentBuildExecutor) Execute(ctx context.Context, filePool p
 		}
 	} else {
 		retire = false
+		session.setMemorySize(runResponse.GetUnreclaimableMemorySizeBytes())
 	}
 	executionStateUpdates <- &remoteworker.CurrentState_Executing{
 		ActionDigest: request.ActionDigest,
@@ -285,7 +327,10 @@ func (executor *PersistentBuildExecutor) Execute(ctx context.Context, filePool p
 	return response
 }
 
-func getPersistentWorkerPlatform(action *remoteexecution.Action, command *remoteexecution.Command) (*remoteexecution.Platform, error) {
+// getPersistentWorkerPlatform returns the platform of an action if it can
+// be executed by a persistent worker. The second return value is set if the
+// client permits this, regardless of whether it is supported.
+func getPersistentWorkerPlatform(action *remoteexecution.Action, command *remoteexecution.Command) (*remoteexecution.Platform, bool, error) {
 	platform := action.GetPlatform()
 	if platform == nil {
 		platform = command.GetPlatform()
@@ -294,20 +339,18 @@ func getPersistentWorkerPlatform(action *remoteexecution.Action, command *remote
 	for _, property := range platform.GetProperties() {
 		if property.GetName() == "persistentWorkerKey" || property.GetName() == "persistentWorkerProtocol" {
 			if _, ok := properties[property.Name]; ok {
-				return nil, status.Errorf(codes.InvalidArgument, "Duplicate platform property %q", property.Name)
+				return nil, false, status.Errorf(codes.InvalidArgument, "Duplicate platform property %q", property.Name)
 			}
 			properties[property.Name] = property.Value
 		}
 	}
 	if properties["persistentWorkerKey"] == "" {
-		return nil, nil
+		return nil, false, nil
 	}
-
-	// TODO: support JSON as well.
-	if protocol := properties["persistentWorkerProtocol"]; protocol != "" && protocol != "proto" {
-		return nil, nil
+	if _, ok := getPersistentWorkerProtocol(platform); !ok {
+		return nil, true, nil
 	}
-	return platform, nil
+	return platform, true, nil
 }
 
 // createProcess starts a compiler in the session's workspace, if it doesn't
@@ -321,7 +364,7 @@ func (executor *PersistentBuildExecutor) createProcess(ctx context.Context, sess
 		return util.StatusWrapWithCode(err, codes.Internal, "Failed to generate session ID")
 	}
 	directoryPath := session.workspace.GetBuildDirectoryPath()
-	session.sessionID = sessionID.String()
+	session.setProcess(sessionID.String())
 	created, err := executor.sessionPool.runner.CreateSession(ctx, &runner_pb.CreateSessionRequest{
 		Arguments:            prepared.Arguments,
 		EnvironmentVariables: prepared.EnvironmentVariables,
@@ -331,6 +374,7 @@ func (executor *PersistentBuildExecutor) createProcess(ctx context.Context, sess
 		ProcessStderrPath:    directoryPath.Append(persistentWorkerSessionLogsComponent).Append(stderrComponent).GetUNIXString(),
 		ServerLogsDirectory:  directoryPath.Append(persistentWorkerSessionLogsComponent).GetUNIXString(),
 		SessionId:            session.sessionID,
+		Protocol:             prepared.Protocol,
 	})
 	if err != nil {
 		// Unless the runner confirmed that no process was started,
@@ -371,6 +415,7 @@ func (executor *PersistentBuildExecutor) executeInSession(ctx context.Context, s
 	}
 	mayBeStale := session.sessionID != ""
 	if err := executor.createProcess(ctx, session, prepared); err != nil {
+		persistentWorkerActionsFailedToStart.Inc()
 		return nil, nil, err
 	}
 	request, err := prepared.NewExecuteInPersistentWorkerRequest(ctx, session.sessionID, func(ctx context.Context, name string) ([]byte, error) {
@@ -383,8 +428,13 @@ func (executor *PersistentBuildExecutor) executeInSession(ctx context.Context, s
 	if err != nil {
 		return nil, nil, err
 	}
+	session.requestsCount++
 	response, err := executor.sessionPool.runner.ExecuteInPersistentWorker(ctx, request)
-	if mayBeStale && status.Code(err) == codes.NotFound {
+	if !mayBeStale {
+		persistentWorkerActionsStarted.Inc()
+	} else if status.Code(err) != codes.NotFound {
+		persistentWorkerActionsReused.Inc()
+	} else {
 		// The compiler exited while the session was idle (e.g., because
 		// it ran out of memory). The runner guarantees that nothing was
 		// sent to it, so it's safe to start a new compiler and send the
@@ -392,19 +442,23 @@ func (executor *PersistentBuildExecutor) executeInSession(ctx context.Context, s
 		// from a previous action, so that compilers that are unable to
 		// start still cause the action to fail.
 		session.forgetProcess()
+		persistentWorkerProcessesStoppedTotal.WithLabelValues(string(persistentWorkerStopReasonExited)).Inc()
 		if err := session.workspace.ResetProcessState(); err != nil {
 			return nil, nil, util.StatusWrap(err, "Failed to reset workspace of persistent worker that exited")
 		}
 		if err := executor.createProcess(ctx, session, prepared); err != nil {
+			persistentWorkerActionsFailedToStart.Inc()
 			return nil, nil, err
 		}
+		persistentWorkerActionsRestarted.Inc()
 		request.SessionId = session.sessionID
+		session.requestsCount++
 		response, err = executor.sessionPool.runner.ExecuteInPersistentWorker(ctx, request)
 	}
 	if err != nil {
 		return nil, response, err
 	}
-	workResponse, err := DecodePersistentWorkerResponse(response)
+	workResponse, err := DecodePersistentWorkerResponse(response, prepared.Protocol)
 	return workResponse, response, err
 }
 

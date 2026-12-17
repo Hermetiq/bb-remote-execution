@@ -196,11 +196,30 @@ func (workspace *PersistentWorkerWorkspace) Prepare(ctx context.Context, inputRo
 }
 
 func (workspace *PersistentWorkerWorkspace) prepare(inputRootDigest digest.Digest, outputHierarchy *OutputHierarchy) error {
-	var remainingPaths map[string]filesystem.FileType
+	// Even though the workspace is cleaned after every action, the
+	// compiler may have created files while it was idle.
+	if err := workspace.clean(); err != nil {
+		return err
+	}
 	var preservedFiles map[string]struct{}
 	if workspace.initialized {
-		remainingPaths = maps.Clone(workspace.preservedPaths)
 		preservedFiles = workspace.toolInputPaths
+	}
+	if err := populateInputRoot(workspace.context, workspace.inputRoot, &workspace.errorLogger, inputRootDigest.GetDigestFunction(), inputRootDigest.GetProto(), nil, workspace.characterDevices, preservedFiles); err != nil {
+		return err
+	}
+	if err := createPersistentWorkerWorkingDirectory(workspace.inputRoot, workspace.workingDirectory); err != nil {
+		return err
+	}
+	return outputHierarchy.CreateParentDirectories(workspace.inputRoot)
+}
+
+// clean removes all files belonging to the previous action, except for the
+// ones that the compiler needs to keep running.
+func (workspace *PersistentWorkerWorkspace) clean() error {
+	var remainingPaths map[string]filesystem.FileType
+	if workspace.initialized {
+		remainingPaths = maps.Clone(workspace.preservedPaths)
 	}
 	if err := cleanPersistentWorkerDirectory(workspace.context, workspace.inputRoot, nil, remainingPaths); err != nil {
 		return util.StatusWrap(err, "Failed to clean persistent worker input root")
@@ -222,13 +241,15 @@ func (workspace *PersistentWorkerWorkspace) prepare(inputRootDigest digest.Diges
 	if err := errors.Join(cleanError, closeError); err != nil {
 		return util.StatusWrap(err, "Failed to clean per-action server logs")
 	}
-	if err := populateInputRoot(workspace.context, workspace.inputRoot, &workspace.errorLogger, inputRootDigest.GetDigestFunction(), inputRootDigest.GetProto(), nil, workspace.characterDevices, preservedFiles); err != nil {
-		return err
-	}
-	if err := createPersistentWorkerWorkingDirectory(workspace.inputRoot, workspace.workingDirectory); err != nil {
-		return err
-	}
-	return outputHierarchy.CreateParentDirectories(workspace.inputRoot)
+	return nil
+}
+
+// Clean removes the files belonging to the action, so that they don't use
+// any space while the compiler is idle. It must be called after outputs have
+// been uploaded, and before releasing the lease. If it fails, the workspace
+// must be closed, as it can't be used to execute another action.
+func (lease *PersistentWorkerWorkspaceLease) Clean() error {
+	return lease.workspace.clean()
 }
 
 func cleanPersistentWorkerDirectory(ctx context.Context, directory BuildDirectory, directoryPath *path.Trace, remainingPaths map[string]filesystem.FileType) error {

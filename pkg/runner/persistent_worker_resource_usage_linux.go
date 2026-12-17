@@ -18,15 +18,17 @@ import (
 const processClockTick = time.Second / 100
 
 type persistentWorkerProcessStat struct {
-	minorFaults int64
-	majorFaults int64
-	userTime    int64
-	systemTime  int64
+	processGroupID int64
+	minorFaults    int64
+	majorFaults    int64
+	userTime       int64
+	systemTime     int64
 }
 
-// parsePersistentWorkerProcessStat extracts page faults and CPU times from
-// the contents of /proc/<pid>/stat. These include the process's threads and
-// any child processes that it has waited for.
+// parsePersistentWorkerProcessStat extracts the process group ID, page
+// faults and CPU times from the contents of /proc/<pid>/stat. The latter two
+// include the process's threads and any child processes that it has waited
+// for.
 func parsePersistentWorkerProcessStat(contents []byte) (*persistentWorkerProcessStat, error) {
 	// The second field is the name of the executable, which may contain
 	// spaces and parentheses. Skip past it.
@@ -55,6 +57,7 @@ func parsePersistentWorkerProcessStat(contents []byte) (*persistentWorkerProcess
 		destination *int64
 		indices     []int
 	}{
+		{&stat.processGroupID, []int{5}},
 		{&stat.minorFaults, []int{10, 11}},
 		{&stat.majorFaults, []int{12, 13}},
 		{&stat.userTime, []int{14, 16}},
@@ -69,59 +72,134 @@ func parsePersistentWorkerProcessStat(contents []byte) (*persistentWorkerProcess
 	return &stat, nil
 }
 
-func readPersistentWorkerProcessStat(processID int) (*persistentWorkerProcessStat, error) {
-	contents, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", processID))
+// readPersistentWorkerProcessGroup returns the state of all processes of a
+// persistent worker, keyed by process ID. Workers run in a process group of
+// their own, whose ID is equal to the process ID of the worker. The other
+// processes are children that it has started (e.g., the JVM that is started
+// by a wrapper script).
+func readPersistentWorkerProcessGroup(processGroupID int) (map[int]*persistentWorkerProcessStat, error) {
+	proc, err := os.Open("/proc")
 	if err != nil {
 		return nil, err
 	}
-	return parsePersistentWorkerProcessStat(contents)
-}
-
-// readPeakResidentSetSize obtains the peak resident set size of a process
-// in bytes since it was last reset.
-func readPeakResidentSetSize(processID int) (int64, bool) {
-	contents, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", processID))
+	names, err := proc.Readdirnames(-1)
+	proc.Close()
 	if err != nil {
-		return 0, false
+		return nil, err
 	}
-	for line := range strings.Lines(string(contents)) {
-		if value, ok := strings.CutPrefix(line, "VmHWM:"); ok {
-			kibibytes, err := strconv.ParseInt(strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(value), "kB")), 10, 64)
-			return kibibytes * 1024, err == nil
+	processes := map[int]*persistentWorkerProcessStat{}
+	for _, name := range names {
+		processID, err := strconv.Atoi(name)
+		if err != nil {
+			continue
+		}
+		// Ignore processes that can't be read, as they may exit at any
+		// point in time.
+		contents, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", processID))
+		if err != nil {
+			continue
+		}
+		if stat, err := parsePersistentWorkerProcessStat(contents); err == nil && stat.processGroupID == int64(processGroupID) {
+			processes[processID] = stat
 		}
 	}
-	return 0, false
+	if len(processes) == 0 {
+		return nil, fmt.Errorf("no processes found in process group %d", processGroupID)
+	}
+	return processes, nil
+}
+
+// readProcessStatusSizes obtains fields of /proc/<pid>/status containing
+// amounts of memory, in bytes.
+func readProcessStatusSizes(processID int) map[string]int64 {
+	contents, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", processID))
+	if err != nil {
+		return nil
+	}
+	sizes := map[string]int64{}
+	for line := range strings.Lines(string(contents)) {
+		name, value, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		if value, ok = strings.CutSuffix(strings.TrimSpace(value), " kB"); !ok {
+			continue
+		}
+		if kibibytes, err := strconv.ParseInt(value, 10, 64); err == nil {
+			sizes[name] = kibibytes * 1024
+		}
+	}
+	return sizes
+}
+
+func sumPersistentWorkerProcessStats(processes map[int]*persistentWorkerProcessStat) persistentWorkerProcessStat {
+	var total persistentWorkerProcessStat
+	for _, stat := range processes {
+		total.minorFaults += stat.minorFaults
+		total.majorFaults += stat.majorFaults
+		total.userTime += stat.userTime
+		total.systemTime += stat.systemTime
+	}
+	return total
+}
+
+// getUnreclaimableMemorySizeBytes returns how much memory would become
+// available by terminating a process, using the fields returned by
+// readProcessStatusSizes(). Memory that is backed by files is excluded, as
+// the kernel can reclaim it while the process is running.
+func getUnreclaimableMemorySizeBytes(sizes map[string]int64) int64 {
+	if anonymous, ok := sizes["RssAnon"]; ok {
+		return anonymous + sizes["RssShmem"]
+	}
+	// Not all implementations of /proc provide a breakdown.
+	return sizes["VmRSS"]
 }
 
 // measurePersistentWorkerResourceUsage starts measuring the resources used
-// by a persistent worker process. The function that is returned yields the
-// usage since the call, or nil if it could not be determined. Because a
-// process handles a single request at a time, this is the usage of one
-// request.
-func measurePersistentWorkerResourceUsage(processID int) func() *resourceusage.POSIXResourceUsage {
-	before, err := readPersistentWorkerProcessStat(processID)
+// by a persistent worker process and its children. The function that is
+// returned yields the usage since the call, and the amount of memory that is
+// in use at that point. The former is nil and the latter is zero if it could
+// not be determined. Because a worker handles a single request at a time,
+// the usage is that of one request.
+func measurePersistentWorkerResourceUsage(processID int) func() (*resourceusage.POSIXResourceUsage, int64) {
+	processesBefore, err := readPersistentWorkerProcessGroup(processID)
 	if err != nil {
-		return func() *resourceusage.POSIXResourceUsage { return nil }
+		return func() (*resourceusage.POSIXResourceUsage, int64) { return nil, 0 }
 	}
 	// Writing 5 resets the peak resident set size, so that it doesn't
 	// include previous requests. See proc_pid_clear_refs(5).
-	peakReset := os.WriteFile(fmt.Sprintf("/proc/%d/clear_refs", processID), []byte("5"), 0) == nil
-	return func() *resourceusage.POSIXResourceUsage {
-		after, err := readPersistentWorkerProcessStat(processID)
+	peakResetFailed := map[int]struct{}{}
+	for processID := range processesBefore {
+		if os.WriteFile(fmt.Sprintf("/proc/%d/clear_refs", processID), []byte("5"), 0) != nil {
+			peakResetFailed[processID] = struct{}{}
+		}
+	}
+	return func() (*resourceusage.POSIXResourceUsage, int64) {
+		processesAfter, err := readPersistentWorkerProcessGroup(processID)
 		if err != nil {
-			return nil
+			return nil, 0
 		}
+		// Usage of children that exit is added to that of their
+		// parent. It is only lost if the parent exited first.
+		before := sumPersistentWorkerProcessStats(processesBefore)
+		after := sumPersistentWorkerProcessStats(processesAfter)
 		usage := &resourceusage.POSIXResourceUsage{
-			UserTime:     durationpb.New(time.Duration(after.userTime-before.userTime) * processClockTick),
-			SystemTime:   durationpb.New(time.Duration(after.systemTime-before.systemTime) * processClockTick),
-			PageReclaims: after.minorFaults - before.minorFaults,
-			PageFaults:   after.majorFaults - before.majorFaults,
+			UserTime:     durationpb.New(time.Duration(max(0, after.userTime-before.userTime)) * processClockTick),
+			SystemTime:   durationpb.New(time.Duration(max(0, after.systemTime-before.systemTime)) * processClockTick),
+			PageReclaims: max(0, after.minorFaults-before.minorFaults),
+			PageFaults:   max(0, after.majorFaults-before.majorFaults),
 		}
-		if peakReset {
-			if peak, ok := readPeakResidentSetSize(processID); ok {
-				usage.MaximumResidentSetSize = peak
+		var memorySizeBytes int64
+		for processID := range processesAfter {
+			sizes := readProcessStatusSizes(processID)
+			memorySizeBytes += getUnreclaimableMemorySizeBytes(sizes)
+			if _, ok := peakResetFailed[processID]; !ok {
+				// Report the size of the largest process, as is
+				// the case for the resource usage of ordinary
+				// actions.
+				usage.MaximumResidentSetSize = max(usage.MaximumResidentSetSize, sizes["VmHWM"])
 			}
 		}
-		return usage
+		return usage, memorySizeBytes
 	}
 }
