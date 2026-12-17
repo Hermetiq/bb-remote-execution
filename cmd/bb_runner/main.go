@@ -159,12 +159,15 @@ func main() {
 			)
 		}
 
-		persistentRunner, persistentRunnerCloser, err := newPersistentRunnerFromConfiguration(ctx, &configuration, buildDirectory, buildDirectoryPath, commandCreator, idleInvoker)
+		// Persistent workers may only be stopped once the gRPC servers
+		// have shut down. Servers that are configured to stop
+		// gracefully still need them to complete their requests.
+		persistentRunner, persistentRunnerCloser, err := newPersistentRunnerFromConfiguration(context.WithoutCancel(ctx), &configuration, buildDirectory, buildDirectoryPath, commandCreator, idleInvoker)
 		if err != nil {
 			return util.StatusWrap(err, "Failed to configure persistent workers")
 		}
 		if persistentRunnerCloser != nil {
-			siblingsGroup.Go(func(ctx context.Context, siblingsGroup, dependenciesGroup program.Group) error {
+			dependenciesGroup.Go(func(ctx context.Context, siblingsGroup, dependenciesGroup program.Group) error {
 				<-ctx.Done()
 				return persistentRunnerCloser.Close()
 			})

@@ -65,7 +65,7 @@ func run(mode string) error {
 		// is still working on a request.
 		time.Sleep(time.Hour)
 		return nil
-	case "allocate", "echo", "burn-cpu", "json", "proto", "stderr", "wait", "exit", "exit-259", "truncated", "invalid-length", "oversized", "close-stdin":
+	case "allocate", "echo", "burn-cpu", "json", "proto", "slow", "stderr", "wait", "exit", "exit-259", "truncated", "invalid-length", "oversized", "close-stdin":
 	case "exit-idle":
 		return nil
 	case "exit-startup":
@@ -140,6 +140,9 @@ func run(mode string) error {
 			if err != nil {
 				return err
 			}
+		case "slow":
+			fmt.Fprintln(os.Stderr, "Request received")
+			time.Sleep(2 * time.Second)
 		case "stderr":
 			fmt.Fprintf(os.Stderr, "Output of request %d \xff\n", requestIndex)
 			if string(request) == "exit" {
