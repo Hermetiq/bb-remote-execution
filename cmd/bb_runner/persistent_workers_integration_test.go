@@ -204,3 +204,110 @@ func TestPersistentRunnerBinary(test *testing.T) {
 		require.NoFileExists(test, marker)
 	})
 }
+
+// TestPersistentRunnerGracefulShutdown ensures that bb_runner lets requests
+// to persistent workers finish if it's asked to shut down gracefully, like
+// it does for ordinary actions. Kubernetes terminates bb_worker and
+// bb_runner at the same time, while bb_worker still completes its actions.
+func TestPersistentRunnerGracefulShutdown(test *testing.T) {
+	if runtime.GOOS == "windows" {
+		test.Skip("SIGTERM delivery is not supported on Windows")
+	}
+	executable := func(name string) string {
+		test.Helper()
+		pathname, err := runfiles.Rlocation(os.Getenv(name))
+		require.NoError(test, err)
+		pathname, err = filepath.Abs(pathname)
+		require.NoError(test, err)
+		return pathname
+	}
+
+	directory := test.TempDir()
+	socketDirectory, err := os.MkdirTemp("", "bb-runner-")
+	require.NoError(test, err)
+	test.Cleanup(func() { require.NoError(test, os.RemoveAll(socketDirectory)) })
+	socketPath := filepath.Join(socketDirectory, "grpc")
+	configuration, err := json.Marshal(map[string]any{
+		"buildDirectoryPath": directory,
+		"grpcServers": []any{map[string]any{
+			"listenPaths":          []string{socketPath},
+			"authenticationPolicy": map[string]any{"allow": map[string]any{}},
+			"stopGracefully":       true,
+		}},
+		"persistentWorkers": map[string]any{
+			"maximumWorkResponseSizeBytes": 1024,
+			"sessionLeaseDuration":         "60s",
+		},
+	})
+	require.NoError(test, err)
+	configurationPath := filepath.Join(directory, "runner.json")
+	require.NoError(test, os.WriteFile(configurationPath, configuration, 0o600))
+
+	command := exec.Command(executable("RUNNER_BINARY"), configurationPath)
+	command.Stderr = os.Stderr
+	require.NoError(test, command.Start())
+	exited := make(chan struct{})
+	go func() {
+		command.Wait()
+		close(exited)
+	}()
+	test.Cleanup(func() {
+		command.Process.Kill()
+		<-exited
+	})
+
+	connection, err := grpc.NewClient(
+		"passthrough:///runner",
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithContextDialer(func(ctx context.Context, address string) (net.Conn, error) {
+			var dialer net.Dialer
+			return dialer.DialContext(ctx, "unix", socketPath)
+		}),
+	)
+	require.NoError(test, err)
+	defer connection.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	persistent := runner_pb.NewPersistentRunnerClient(connection)
+
+	// One worker that is in use during shutdown, and one that is idle.
+	// Neither of them should prevent bb_runner from exiting.
+	createSession := func(mode, stderrPath string) string {
+		test.Helper()
+		response, err := persistent.CreateSession(ctx, &runner_pb.CreateSessionRequest{
+			Arguments:         []string{executable("FAKE_WORKER_BINARY"), "--persistent_worker", "--mode=" + mode},
+			ProcessStderrPath: stderrPath,
+		}, grpc.WaitForReady(true))
+		require.NoError(test, err)
+		return response.SessionId
+	}
+	createSession("echo", "idle.stderr")
+	busySessionID := createSession("slow", "busy.stderr")
+
+	type result struct {
+		response *runner_pb.ExecuteInPersistentWorkerResponse
+		err      error
+	}
+	results := make(chan result, 1)
+	go func() {
+		response, err := persistent.ExecuteInPersistentWorker(ctx, &runner_pb.ExecuteInPersistentWorkerRequest{
+			SessionId: busySessionID, SerializedWorkRequest: []byte("request"),
+		})
+		results <- result{response: response, err: err}
+	}()
+	require.Eventually(test, func() bool {
+		contents, err := os.ReadFile(filepath.Join(directory, "busy.stderr"))
+		return err == nil && strings.Contains(string(contents), "Request received")
+	}, 10*time.Second, 10*time.Millisecond)
+
+	require.NoError(test, command.Process.Signal(syscall.SIGTERM))
+	r := <-results
+	require.NoError(test, r.err)
+	require.True(test, strings.HasSuffix(string(r.response.SerializedWorkResponse), ":1:request"))
+
+	select {
+	case <-exited:
+	case <-ctx.Done():
+		test.Fatal("Runner did not exit after its last request completed")
+	}
+}
