@@ -23,6 +23,11 @@ message ActionRouterConfiguration {
     // Delegate action routing to a gRPC service, using the protocol defined
     // in pkg/protocol/remoteactionrouter/remoteactionrouter.proto.
     RemoteActionRouterConfiguration remote = 3;
+
+    // Choose between two methods, depending on whether the action has
+    // certain platform properties.
+    PlatformPropertyPresenceActionRouterConfiguration
+        platform_property_presence = 4;
   }
 }
 
@@ -93,6 +98,53 @@ message DemultiplexingActionRouterConfiguration {
   ActionRouterConfiguration default_action_router = 3;
 }
 
+// Routes actions based on whether they have a platform property with a given
+// name, regardless of its value.
+//
+// This can be used to dedicate workers to actions that use persistent
+// workers. If Bazel is invoked with --experimental_remote_mark_tool_inputs,
+// it adds the property "persistentWorkerKey" to exactly those actions. Its
+// value is a hash of the tool, meaning that it's not possible to let workers
+// announce it, or to match it using DemultiplexingActionRouter. All other
+// actions can be sent to ordinary workers:
+//
+//     actionRouter: {
+//       platformPropertyPresence: {
+//         platformPropertyNames: ['persistentWorkerKey'],
+//         presentActionRouter: { simple: {
+//           platformKeyExtractor: { static: {
+//             properties: [{ name: 'pool', value: 'persistent-workers' }],
+//           } },
+//           ...
+//         } },
+//         absentActionRouter: { simple: {
+//           platformKeyExtractor: { action: {} },
+//           ...
+//         } },
+//       },
+//     }
+//
+// The instance name is not affected. Workers with an empty instance name
+// prefix can therefore be shared by all tenants.
+message PlatformPropertyPresenceActionRouterConfiguration {
+  // The names of platform properties to look for. It is sufficient for the
+  // action to have one of them.
+  //
+  // Targets that set the execution property "persistentWorkerProtocol"
+  // themselves also cause it to be set on their actions that can't use a
+  // persistent worker. Ordinary workers don't announce this property either.
+  // It should be added to this list if such targets exist.
+  repeated string platform_property_names = 1;
+
+  // The action router to which requests are forwarded if the action has at
+  // least one of the platform properties.
+  ActionRouterConfiguration present_action_router = 2;
+
+  // The action router to which requests are forwarded if the action has none
+  // of the platform properties.
+  ActionRouterConfiguration absent_action_router = 3;
+}
+
 message RemoteActionRouterConfiguration {
   // gRPC client configuration.
   buildbarn.configuration.grpc.ClientConfiguration grpc_client = 1;
@@ -103,15 +155,6 @@ message RemoteActionRouterConfiguration {
   // See SimpleActionRouterConfiguration.initial_size_class_analyzer for
   // details on how to set this field.
   InitialSizeClassAnalyzerConfiguration initial_size_class_analyzer = 2;
-}
-
-message StrippingPlatformKeyExtractorConfiguration {
-  // The names of platform properties to ignore.
-  repeated string property_names = 1;
-
-  // The method that is used to extract platform properties from the action,
-  // after removing the ones listed above.
-  PlatformKeyExtractorConfiguration base = 2;
 }
 
 message PlatformKeyExtractorConfiguration {
@@ -129,31 +172,6 @@ message PlatformKeyExtractorConfiguration {
     // out, and best effort support is provided by directing requests to
     // workers of a newer similar platform.
     build.bazel.remote.execution.v2.Platform static = 3;
-
-    // Ignore platform properties having certain names when determining
-    // which workers are capable of running an action. Workers still receive
-    // these properties as part of the action.
-    //
-    // This option should be used if clients use persistent workers (i.e.,
-    // Bazel is invoked with --experimental_remote_mark_tool_inputs). Bazel
-    // then sets the property "persistentWorkerKey" to a hash of the tool
-    // that is used by the action. Because workers don't announce such a
-    // property, these actions would otherwise fail, due to there being no
-    // workers with the same platform properties:
-    //
-    //     platformKeyExtractor: {
-    //       stripping: {
-    //         propertyNames: [
-    //           'persistentWorkerKey',
-    //           'persistentWorkerProtocol',
-    //         ],
-    //         base: { action: {} },
-    //       },
-    //     }
-    //
-    // Workers on which persistent workers are not enabled are able to
-    // execute such actions as well. They start the tool for every action.
-    StrippingPlatformKeyExtractorConfiguration stripping = 4;
   }
 
   // Was 'action_and_command', which caused it to extract platform
@@ -187,35 +205,39 @@ message InvocationKeyExtractorConfiguration {
     // same user to be grouped together.
     google.protobuf.Empty authentication_metadata = 4;
 
-    // Use the value of the platform property with the provided name as the
-    // invocation key. Actions without this property are grouped together.
+    // Use the value of the platform property with the provided name and the
+    // instance name as the invocation key. Actions without this property are
+    // grouped together.
     //
     // By setting this to "persistentWorkerKey", actions that use the same
     // tool are preferably assigned to a worker that has most recently used
     // it. This increases the probability that a persistent worker for that
-    // tool is already running.
+    // tool is already running. The instance name is taken into account, as
+    // persistent workers are never shared between instance names.
     //
     // When combined with other invocation key extractors, the order is of
     // importance:
     //
+    // - If placed before 'tool_invocation_id', workers are also selected
+    //   based on tools that were used by other builds. This is recommended
+    //   for workers that are dedicated to actions using persistent workers.
+    //   Note that workers are then first divided fairly between tools.
     // - If placed after 'tool_invocation_id', workers are still divided
     //   fairly between builds. Workers are only selected based on the tool
     //   they used most recently if this was part of the same build.
-    // - If placed before 'tool_invocation_id', workers are also selected
-    //   based on tools that were used by other builds. However, workers are
-    //   then first divided fairly between tools. This is only advised for
-    //   workers that are dedicated to actions using persistent workers.
     //
     // The above only applies if there are idle workers. If actions are
     // queued, workers select actions from the group that has the fewest
     // actions running. worker_invocation_stickiness_limits should therefore
     // be set as well, so that workers prefer the group of their previous
-    // action if there are multiple of those. Limits at deeper levels only
-    // apply if the worker also sticks to the same group at all preceding
-    // levels. For example, if this extractor is placed after
-    // 'tool_invocation_id':
+    // action if there are multiple of those. For example, if this extractor
+    // is placed first:
     //
-    //     workerInvocationStickinessLimits: ['300s', '300s']
+    //     workerInvocationStickinessLimits: ['300s']
+    //
+    // Limits at deeper levels only apply if the worker also sticks to the
+    // same group at all preceding levels. If this extractor is placed
+    // second, both levels therefore need a limit.
     string platform_property_name = 5;
   }
 }

@@ -32,6 +32,7 @@ type ActionRouterConfiguration struct {
 	//	*ActionRouterConfiguration_Simple
 	//	*ActionRouterConfiguration_Demultiplexing
 	//	*ActionRouterConfiguration_Remote
+	//	*ActionRouterConfiguration_PlatformPropertyPresence
 	Kind          isActionRouterConfiguration_Kind `protobuf_oneof:"kind"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -101,6 +102,15 @@ func (x *ActionRouterConfiguration) GetRemote() *RemoteActionRouterConfiguration
 	return nil
 }
 
+func (x *ActionRouterConfiguration) GetPlatformPropertyPresence() *PlatformPropertyPresenceActionRouterConfiguration {
+	if x != nil {
+		if x, ok := x.Kind.(*ActionRouterConfiguration_PlatformPropertyPresence); ok {
+			return x.PlatformPropertyPresence
+		}
+	}
+	return nil
+}
+
 type isActionRouterConfiguration_Kind interface {
 	isActionRouterConfiguration_Kind()
 }
@@ -117,11 +127,17 @@ type ActionRouterConfiguration_Remote struct {
 	Remote *RemoteActionRouterConfiguration `protobuf:"bytes,3,opt,name=remote,proto3,oneof"`
 }
 
+type ActionRouterConfiguration_PlatformPropertyPresence struct {
+	PlatformPropertyPresence *PlatformPropertyPresenceActionRouterConfiguration `protobuf:"bytes,4,opt,name=platform_property_presence,json=platformPropertyPresence,proto3,oneof"`
+}
+
 func (*ActionRouterConfiguration_Simple) isActionRouterConfiguration_Kind() {}
 
 func (*ActionRouterConfiguration_Demultiplexing) isActionRouterConfiguration_Kind() {}
 
 func (*ActionRouterConfiguration_Remote) isActionRouterConfiguration_Kind() {}
+
+func (*ActionRouterConfiguration_PlatformPropertyPresence) isActionRouterConfiguration_Kind() {}
 
 type SimpleActionRouterConfiguration struct {
 	state                    protoimpl.MessageState                 `protogen:"open.v1"`
@@ -243,6 +259,66 @@ func (x *DemultiplexingActionRouterConfiguration) GetDefaultActionRouter() *Acti
 	return nil
 }
 
+type PlatformPropertyPresenceActionRouterConfiguration struct {
+	state                 protoimpl.MessageState     `protogen:"open.v1"`
+	PlatformPropertyNames []string                   `protobuf:"bytes,1,rep,name=platform_property_names,json=platformPropertyNames,proto3" json:"platform_property_names,omitempty"`
+	PresentActionRouter   *ActionRouterConfiguration `protobuf:"bytes,2,opt,name=present_action_router,json=presentActionRouter,proto3" json:"present_action_router,omitempty"`
+	AbsentActionRouter    *ActionRouterConfiguration `protobuf:"bytes,3,opt,name=absent_action_router,json=absentActionRouter,proto3" json:"absent_action_router,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
+}
+
+func (x *PlatformPropertyPresenceActionRouterConfiguration) Reset() {
+	*x = PlatformPropertyPresenceActionRouterConfiguration{}
+	mi := &file_github_com_buildbarn_bb_remote_execution_pkg_proto_configuration_scheduler_scheduler_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PlatformPropertyPresenceActionRouterConfiguration) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PlatformPropertyPresenceActionRouterConfiguration) ProtoMessage() {}
+
+func (x *PlatformPropertyPresenceActionRouterConfiguration) ProtoReflect() protoreflect.Message {
+	mi := &file_github_com_buildbarn_bb_remote_execution_pkg_proto_configuration_scheduler_scheduler_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PlatformPropertyPresenceActionRouterConfiguration.ProtoReflect.Descriptor instead.
+func (*PlatformPropertyPresenceActionRouterConfiguration) Descriptor() ([]byte, []int) {
+	return file_github_com_buildbarn_bb_remote_execution_pkg_proto_configuration_scheduler_scheduler_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *PlatformPropertyPresenceActionRouterConfiguration) GetPlatformPropertyNames() []string {
+	if x != nil {
+		return x.PlatformPropertyNames
+	}
+	return nil
+}
+
+func (x *PlatformPropertyPresenceActionRouterConfiguration) GetPresentActionRouter() *ActionRouterConfiguration {
+	if x != nil {
+		return x.PresentActionRouter
+	}
+	return nil
+}
+
+func (x *PlatformPropertyPresenceActionRouterConfiguration) GetAbsentActionRouter() *ActionRouterConfiguration {
+	if x != nil {
+		return x.AbsentActionRouter
+	}
+	return nil
+}
+
 type RemoteActionRouterConfiguration struct {
 	state                    protoimpl.MessageState                 `protogen:"open.v1"`
 	GrpcClient               *grpc.ClientConfiguration              `protobuf:"bytes,1,opt,name=grpc_client,json=grpcClient,proto3" json:"grpc_client,omitempty"`
@@ -253,7 +329,7 @@ type RemoteActionRouterConfiguration struct {
 
 func (x *RemoteActionRouterConfiguration) Reset() {
 	*x = RemoteActionRouterConfiguration{}
-	mi := &file_github_com_buildbarn_bb_remote_execution_pkg_proto_configuration_scheduler_scheduler_proto_msgTypes[3]
+	mi := &file_github_com_buildbarn_bb_remote_execution_pkg_proto_configuration_scheduler_scheduler_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -265,7 +341,7 @@ func (x *RemoteActionRouterConfiguration) String() string {
 func (*RemoteActionRouterConfiguration) ProtoMessage() {}
 
 func (x *RemoteActionRouterConfiguration) ProtoReflect() protoreflect.Message {
-	mi := &file_github_com_buildbarn_bb_remote_execution_pkg_proto_configuration_scheduler_scheduler_proto_msgTypes[3]
+	mi := &file_github_com_buildbarn_bb_remote_execution_pkg_proto_configuration_scheduler_scheduler_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -278,7 +354,7 @@ func (x *RemoteActionRouterConfiguration) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoteActionRouterConfiguration.ProtoReflect.Descriptor instead.
 func (*RemoteActionRouterConfiguration) Descriptor() ([]byte, []int) {
-	return file_github_com_buildbarn_bb_remote_execution_pkg_proto_configuration_scheduler_scheduler_proto_rawDescGZIP(), []int{3}
+	return file_github_com_buildbarn_bb_remote_execution_pkg_proto_configuration_scheduler_scheduler_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *RemoteActionRouterConfiguration) GetGrpcClient() *grpc.ClientConfiguration {
@@ -295,65 +371,12 @@ func (x *RemoteActionRouterConfiguration) GetInitialSizeClassAnalyzer() *Initial
 	return nil
 }
 
-type StrippingPlatformKeyExtractorConfiguration struct {
-	state         protoimpl.MessageState             `protogen:"open.v1"`
-	PropertyNames []string                           `protobuf:"bytes,1,rep,name=property_names,json=propertyNames,proto3" json:"property_names,omitempty"`
-	Base          *PlatformKeyExtractorConfiguration `protobuf:"bytes,2,opt,name=base,proto3" json:"base,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *StrippingPlatformKeyExtractorConfiguration) Reset() {
-	*x = StrippingPlatformKeyExtractorConfiguration{}
-	mi := &file_github_com_buildbarn_bb_remote_execution_pkg_proto_configuration_scheduler_scheduler_proto_msgTypes[4]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *StrippingPlatformKeyExtractorConfiguration) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*StrippingPlatformKeyExtractorConfiguration) ProtoMessage() {}
-
-func (x *StrippingPlatformKeyExtractorConfiguration) ProtoReflect() protoreflect.Message {
-	mi := &file_github_com_buildbarn_bb_remote_execution_pkg_proto_configuration_scheduler_scheduler_proto_msgTypes[4]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use StrippingPlatformKeyExtractorConfiguration.ProtoReflect.Descriptor instead.
-func (*StrippingPlatformKeyExtractorConfiguration) Descriptor() ([]byte, []int) {
-	return file_github_com_buildbarn_bb_remote_execution_pkg_proto_configuration_scheduler_scheduler_proto_rawDescGZIP(), []int{4}
-}
-
-func (x *StrippingPlatformKeyExtractorConfiguration) GetPropertyNames() []string {
-	if x != nil {
-		return x.PropertyNames
-	}
-	return nil
-}
-
-func (x *StrippingPlatformKeyExtractorConfiguration) GetBase() *PlatformKeyExtractorConfiguration {
-	if x != nil {
-		return x.Base
-	}
-	return nil
-}
-
 type PlatformKeyExtractorConfiguration struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Types that are valid to be assigned to Kind:
 	//
 	//	*PlatformKeyExtractorConfiguration_Action
 	//	*PlatformKeyExtractorConfiguration_Static
-	//	*PlatformKeyExtractorConfiguration_Stripping
 	Kind          isPlatformKeyExtractorConfiguration_Kind `protobuf_oneof:"kind"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -414,15 +437,6 @@ func (x *PlatformKeyExtractorConfiguration) GetStatic() *v2.Platform {
 	return nil
 }
 
-func (x *PlatformKeyExtractorConfiguration) GetStripping() *StrippingPlatformKeyExtractorConfiguration {
-	if x != nil {
-		if x, ok := x.Kind.(*PlatformKeyExtractorConfiguration_Stripping); ok {
-			return x.Stripping
-		}
-	}
-	return nil
-}
-
 type isPlatformKeyExtractorConfiguration_Kind interface {
 	isPlatformKeyExtractorConfiguration_Kind()
 }
@@ -435,15 +449,9 @@ type PlatformKeyExtractorConfiguration_Static struct {
 	Static *v2.Platform `protobuf:"bytes,3,opt,name=static,proto3,oneof"`
 }
 
-type PlatformKeyExtractorConfiguration_Stripping struct {
-	Stripping *StrippingPlatformKeyExtractorConfiguration `protobuf:"bytes,4,opt,name=stripping,proto3,oneof"`
-}
-
 func (*PlatformKeyExtractorConfiguration_Action) isPlatformKeyExtractorConfiguration_Kind() {}
 
 func (*PlatformKeyExtractorConfiguration_Static) isPlatformKeyExtractorConfiguration_Kind() {}
-
-func (*PlatformKeyExtractorConfiguration_Stripping) isPlatformKeyExtractorConfiguration_Kind() {}
 
 type InvocationKeyExtractorConfiguration struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -815,11 +823,12 @@ var File_github_com_buildbarn_bb_remote_execution_pkg_proto_configuration_schedu
 
 const file_github_com_buildbarn_bb_remote_execution_pkg_proto_configuration_scheduler_scheduler_proto_rawDesc = "" +
 	"\n" +
-	"Zgithub.com/buildbarn/bb-remote-execution/pkg/proto/configuration/scheduler/scheduler.proto\x12!buildbarn.configuration.scheduler\x1a6build/bazel/remote/execution/v2/remote_execution.proto\x1aGgithub.com/buildbarn/bb-storage/pkg/proto/configuration/grpc/grpc.proto\x1a\x1egoogle/protobuf/duration.proto\x1a\x1bgoogle/protobuf/empty.proto\"\xd5\x02\n" +
+	"Zgithub.com/buildbarn/bb-remote-execution/pkg/proto/configuration/scheduler/scheduler.proto\x12!buildbarn.configuration.scheduler\x1a6build/bazel/remote/execution/v2/remote_execution.proto\x1aGgithub.com/buildbarn/bb-storage/pkg/proto/configuration/grpc/grpc.proto\x1a\x1egoogle/protobuf/duration.proto\x1a\x1bgoogle/protobuf/empty.proto\"\xec\x03\n" +
 	"\x19ActionRouterConfiguration\x12\\\n" +
 	"\x06simple\x18\x01 \x01(\v2B.buildbarn.configuration.scheduler.SimpleActionRouterConfigurationH\x00R\x06simple\x12t\n" +
 	"\x0edemultiplexing\x18\x02 \x01(\v2J.buildbarn.configuration.scheduler.DemultiplexingActionRouterConfigurationH\x00R\x0edemultiplexing\x12\\\n" +
-	"\x06remote\x18\x03 \x01(\v2B.buildbarn.configuration.scheduler.RemoteActionRouterConfigurationH\x00R\x06remoteB\x06\n" +
+	"\x06remote\x18\x03 \x01(\v2B.buildbarn.configuration.scheduler.RemoteActionRouterConfigurationH\x00R\x06remote\x12\x94\x01\n" +
+	"\x1aplatform_property_presence\x18\x04 \x01(\v2T.buildbarn.configuration.scheduler.PlatformPropertyPresenceActionRouterConfigurationH\x00R\x18platformPropertyPresenceB\x06\n" +
 	"\x04kind\"\xac\x03\n" +
 	"\x1fSimpleActionRouterConfiguration\x12z\n" +
 	"\x16platform_key_extractor\x18\x01 \x01(\v2D.buildbarn.configuration.scheduler.PlatformKeyExtractorConfigurationR\x14platformKeyExtractor\x12\x82\x01\n" +
@@ -832,18 +841,18 @@ const file_github_com_buildbarn_bb_remote_execution_pkg_proto_configuration_sche
 	"\aBackend\x120\n" +
 	"\x14instance_name_prefix\x18\x01 \x01(\tR\x12instanceNamePrefix\x12E\n" +
 	"\bplatform\x18\x02 \x01(\v2).build.bazel.remote.execution.v2.PlatformR\bplatform\x12a\n" +
-	"\raction_router\x18\x03 \x01(\v2<.buildbarn.configuration.scheduler.ActionRouterConfigurationR\factionRouter\"\xff\x01\n" +
+	"\raction_router\x18\x03 \x01(\v2<.buildbarn.configuration.scheduler.ActionRouterConfigurationR\factionRouter\"\xcd\x02\n" +
+	"1PlatformPropertyPresenceActionRouterConfiguration\x126\n" +
+	"\x17platform_property_names\x18\x01 \x03(\tR\x15platformPropertyNames\x12p\n" +
+	"\x15present_action_router\x18\x02 \x01(\v2<.buildbarn.configuration.scheduler.ActionRouterConfigurationR\x13presentActionRouter\x12n\n" +
+	"\x14absent_action_router\x18\x03 \x01(\v2<.buildbarn.configuration.scheduler.ActionRouterConfigurationR\x12absentActionRouter\"\xff\x01\n" +
 	"\x1fRemoteActionRouterConfiguration\x12R\n" +
 	"\vgrpc_client\x18\x01 \x01(\v21.buildbarn.configuration.grpc.ClientConfigurationR\n" +
 	"grpcClient\x12\x87\x01\n" +
-	"\x1binitial_size_class_analyzer\x18\x02 \x01(\v2H.buildbarn.configuration.scheduler.InitialSizeClassAnalyzerConfigurationR\x18initialSizeClassAnalyzer\"\xad\x01\n" +
-	"*StrippingPlatformKeyExtractorConfiguration\x12%\n" +
-	"\x0eproperty_names\x18\x01 \x03(\tR\rpropertyNames\x12X\n" +
-	"\x04base\x18\x02 \x01(\v2D.buildbarn.configuration.scheduler.PlatformKeyExtractorConfigurationR\x04base\"\x97\x02\n" +
+	"\x1binitial_size_class_analyzer\x18\x02 \x01(\v2H.buildbarn.configuration.scheduler.InitialSizeClassAnalyzerConfigurationR\x18initialSizeClassAnalyzer\"\xa8\x01\n" +
 	"!PlatformKeyExtractorConfiguration\x120\n" +
 	"\x06action\x18\x01 \x01(\v2\x16.google.protobuf.EmptyH\x00R\x06action\x12C\n" +
-	"\x06static\x18\x03 \x01(\v2).build.bazel.remote.execution.v2.PlatformH\x00R\x06static\x12m\n" +
-	"\tstripping\x18\x04 \x01(\v2M.buildbarn.configuration.scheduler.StrippingPlatformKeyExtractorConfigurationH\x00R\tstrippingB\x06\n" +
+	"\x06static\x18\x03 \x01(\v2).build.bazel.remote.execution.v2.PlatformH\x00R\x06staticB\x06\n" +
 	"\x04kindJ\x04\b\x02\x10\x03\"\xdc\x02\n" +
 	"#InvocationKeyExtractorConfiguration\x12F\n" +
 	"\x12tool_invocation_id\x18\x02 \x01(\v2\x16.google.protobuf.EmptyH\x00R\x10toolInvocationId\x12T\n" +
@@ -882,8 +891,8 @@ var file_github_com_buildbarn_bb_remote_execution_pkg_proto_configuration_schedu
 	(*ActionRouterConfiguration)(nil),                               // 0: buildbarn.configuration.scheduler.ActionRouterConfiguration
 	(*SimpleActionRouterConfiguration)(nil),                         // 1: buildbarn.configuration.scheduler.SimpleActionRouterConfiguration
 	(*DemultiplexingActionRouterConfiguration)(nil),                 // 2: buildbarn.configuration.scheduler.DemultiplexingActionRouterConfiguration
-	(*RemoteActionRouterConfiguration)(nil),                         // 3: buildbarn.configuration.scheduler.RemoteActionRouterConfiguration
-	(*StrippingPlatformKeyExtractorConfiguration)(nil),              // 4: buildbarn.configuration.scheduler.StrippingPlatformKeyExtractorConfiguration
+	(*PlatformPropertyPresenceActionRouterConfiguration)(nil),       // 3: buildbarn.configuration.scheduler.PlatformPropertyPresenceActionRouterConfiguration
+	(*RemoteActionRouterConfiguration)(nil),                         // 4: buildbarn.configuration.scheduler.RemoteActionRouterConfiguration
 	(*PlatformKeyExtractorConfiguration)(nil),                       // 5: buildbarn.configuration.scheduler.PlatformKeyExtractorConfiguration
 	(*InvocationKeyExtractorConfiguration)(nil),                     // 6: buildbarn.configuration.scheduler.InvocationKeyExtractorConfiguration
 	(*InitialSizeClassAnalyzerConfiguration)(nil),                   // 7: buildbarn.configuration.scheduler.InitialSizeClassAnalyzerConfiguration
@@ -898,35 +907,36 @@ var file_github_com_buildbarn_bb_remote_execution_pkg_proto_configuration_schedu
 var file_github_com_buildbarn_bb_remote_execution_pkg_proto_configuration_scheduler_scheduler_proto_depIdxs = []int32{
 	1,  // 0: buildbarn.configuration.scheduler.ActionRouterConfiguration.simple:type_name -> buildbarn.configuration.scheduler.SimpleActionRouterConfiguration
 	2,  // 1: buildbarn.configuration.scheduler.ActionRouterConfiguration.demultiplexing:type_name -> buildbarn.configuration.scheduler.DemultiplexingActionRouterConfiguration
-	3,  // 2: buildbarn.configuration.scheduler.ActionRouterConfiguration.remote:type_name -> buildbarn.configuration.scheduler.RemoteActionRouterConfiguration
-	5,  // 3: buildbarn.configuration.scheduler.SimpleActionRouterConfiguration.platform_key_extractor:type_name -> buildbarn.configuration.scheduler.PlatformKeyExtractorConfiguration
-	6,  // 4: buildbarn.configuration.scheduler.SimpleActionRouterConfiguration.invocation_key_extractors:type_name -> buildbarn.configuration.scheduler.InvocationKeyExtractorConfiguration
-	7,  // 5: buildbarn.configuration.scheduler.SimpleActionRouterConfiguration.initial_size_class_analyzer:type_name -> buildbarn.configuration.scheduler.InitialSizeClassAnalyzerConfiguration
-	5,  // 6: buildbarn.configuration.scheduler.DemultiplexingActionRouterConfiguration.platform_key_extractor:type_name -> buildbarn.configuration.scheduler.PlatformKeyExtractorConfiguration
-	10, // 7: buildbarn.configuration.scheduler.DemultiplexingActionRouterConfiguration.backends:type_name -> buildbarn.configuration.scheduler.DemultiplexingActionRouterConfiguration.Backend
-	0,  // 8: buildbarn.configuration.scheduler.DemultiplexingActionRouterConfiguration.default_action_router:type_name -> buildbarn.configuration.scheduler.ActionRouterConfiguration
-	11, // 9: buildbarn.configuration.scheduler.RemoteActionRouterConfiguration.grpc_client:type_name -> buildbarn.configuration.grpc.ClientConfiguration
-	7,  // 10: buildbarn.configuration.scheduler.RemoteActionRouterConfiguration.initial_size_class_analyzer:type_name -> buildbarn.configuration.scheduler.InitialSizeClassAnalyzerConfiguration
-	5,  // 11: buildbarn.configuration.scheduler.StrippingPlatformKeyExtractorConfiguration.base:type_name -> buildbarn.configuration.scheduler.PlatformKeyExtractorConfiguration
-	12, // 12: buildbarn.configuration.scheduler.PlatformKeyExtractorConfiguration.action:type_name -> google.protobuf.Empty
-	13, // 13: buildbarn.configuration.scheduler.PlatformKeyExtractorConfiguration.static:type_name -> build.bazel.remote.execution.v2.Platform
-	4,  // 14: buildbarn.configuration.scheduler.PlatformKeyExtractorConfiguration.stripping:type_name -> buildbarn.configuration.scheduler.StrippingPlatformKeyExtractorConfiguration
-	12, // 15: buildbarn.configuration.scheduler.InvocationKeyExtractorConfiguration.tool_invocation_id:type_name -> google.protobuf.Empty
-	12, // 16: buildbarn.configuration.scheduler.InvocationKeyExtractorConfiguration.correlated_invocations_id:type_name -> google.protobuf.Empty
-	12, // 17: buildbarn.configuration.scheduler.InvocationKeyExtractorConfiguration.authentication_metadata:type_name -> google.protobuf.Empty
-	14, // 18: buildbarn.configuration.scheduler.InitialSizeClassAnalyzerConfiguration.default_execution_timeout:type_name -> google.protobuf.Duration
-	14, // 19: buildbarn.configuration.scheduler.InitialSizeClassAnalyzerConfiguration.maximum_execution_timeout:type_name -> google.protobuf.Duration
-	8,  // 20: buildbarn.configuration.scheduler.InitialSizeClassAnalyzerConfiguration.feedback_driven:type_name -> buildbarn.configuration.scheduler.InitialSizeClassFeedbackDrivenAnalyzerConfiguration
-	14, // 21: buildbarn.configuration.scheduler.InitialSizeClassFeedbackDrivenAnalyzerConfiguration.failure_cache_duration:type_name -> google.protobuf.Duration
-	9,  // 22: buildbarn.configuration.scheduler.InitialSizeClassFeedbackDrivenAnalyzerConfiguration.page_rank:type_name -> buildbarn.configuration.scheduler.InitialSizeClassPageRankStrategyCalculatorConfiguration
-	14, // 23: buildbarn.configuration.scheduler.InitialSizeClassPageRankStrategyCalculatorConfiguration.minimum_execution_timeout:type_name -> google.protobuf.Duration
-	13, // 24: buildbarn.configuration.scheduler.DemultiplexingActionRouterConfiguration.Backend.platform:type_name -> build.bazel.remote.execution.v2.Platform
-	0,  // 25: buildbarn.configuration.scheduler.DemultiplexingActionRouterConfiguration.Backend.action_router:type_name -> buildbarn.configuration.scheduler.ActionRouterConfiguration
-	26, // [26:26] is the sub-list for method output_type
-	26, // [26:26] is the sub-list for method input_type
-	26, // [26:26] is the sub-list for extension type_name
-	26, // [26:26] is the sub-list for extension extendee
-	0,  // [0:26] is the sub-list for field type_name
+	4,  // 2: buildbarn.configuration.scheduler.ActionRouterConfiguration.remote:type_name -> buildbarn.configuration.scheduler.RemoteActionRouterConfiguration
+	3,  // 3: buildbarn.configuration.scheduler.ActionRouterConfiguration.platform_property_presence:type_name -> buildbarn.configuration.scheduler.PlatformPropertyPresenceActionRouterConfiguration
+	5,  // 4: buildbarn.configuration.scheduler.SimpleActionRouterConfiguration.platform_key_extractor:type_name -> buildbarn.configuration.scheduler.PlatformKeyExtractorConfiguration
+	6,  // 5: buildbarn.configuration.scheduler.SimpleActionRouterConfiguration.invocation_key_extractors:type_name -> buildbarn.configuration.scheduler.InvocationKeyExtractorConfiguration
+	7,  // 6: buildbarn.configuration.scheduler.SimpleActionRouterConfiguration.initial_size_class_analyzer:type_name -> buildbarn.configuration.scheduler.InitialSizeClassAnalyzerConfiguration
+	5,  // 7: buildbarn.configuration.scheduler.DemultiplexingActionRouterConfiguration.platform_key_extractor:type_name -> buildbarn.configuration.scheduler.PlatformKeyExtractorConfiguration
+	10, // 8: buildbarn.configuration.scheduler.DemultiplexingActionRouterConfiguration.backends:type_name -> buildbarn.configuration.scheduler.DemultiplexingActionRouterConfiguration.Backend
+	0,  // 9: buildbarn.configuration.scheduler.DemultiplexingActionRouterConfiguration.default_action_router:type_name -> buildbarn.configuration.scheduler.ActionRouterConfiguration
+	0,  // 10: buildbarn.configuration.scheduler.PlatformPropertyPresenceActionRouterConfiguration.present_action_router:type_name -> buildbarn.configuration.scheduler.ActionRouterConfiguration
+	0,  // 11: buildbarn.configuration.scheduler.PlatformPropertyPresenceActionRouterConfiguration.absent_action_router:type_name -> buildbarn.configuration.scheduler.ActionRouterConfiguration
+	11, // 12: buildbarn.configuration.scheduler.RemoteActionRouterConfiguration.grpc_client:type_name -> buildbarn.configuration.grpc.ClientConfiguration
+	7,  // 13: buildbarn.configuration.scheduler.RemoteActionRouterConfiguration.initial_size_class_analyzer:type_name -> buildbarn.configuration.scheduler.InitialSizeClassAnalyzerConfiguration
+	12, // 14: buildbarn.configuration.scheduler.PlatformKeyExtractorConfiguration.action:type_name -> google.protobuf.Empty
+	13, // 15: buildbarn.configuration.scheduler.PlatformKeyExtractorConfiguration.static:type_name -> build.bazel.remote.execution.v2.Platform
+	12, // 16: buildbarn.configuration.scheduler.InvocationKeyExtractorConfiguration.tool_invocation_id:type_name -> google.protobuf.Empty
+	12, // 17: buildbarn.configuration.scheduler.InvocationKeyExtractorConfiguration.correlated_invocations_id:type_name -> google.protobuf.Empty
+	12, // 18: buildbarn.configuration.scheduler.InvocationKeyExtractorConfiguration.authentication_metadata:type_name -> google.protobuf.Empty
+	14, // 19: buildbarn.configuration.scheduler.InitialSizeClassAnalyzerConfiguration.default_execution_timeout:type_name -> google.protobuf.Duration
+	14, // 20: buildbarn.configuration.scheduler.InitialSizeClassAnalyzerConfiguration.maximum_execution_timeout:type_name -> google.protobuf.Duration
+	8,  // 21: buildbarn.configuration.scheduler.InitialSizeClassAnalyzerConfiguration.feedback_driven:type_name -> buildbarn.configuration.scheduler.InitialSizeClassFeedbackDrivenAnalyzerConfiguration
+	14, // 22: buildbarn.configuration.scheduler.InitialSizeClassFeedbackDrivenAnalyzerConfiguration.failure_cache_duration:type_name -> google.protobuf.Duration
+	9,  // 23: buildbarn.configuration.scheduler.InitialSizeClassFeedbackDrivenAnalyzerConfiguration.page_rank:type_name -> buildbarn.configuration.scheduler.InitialSizeClassPageRankStrategyCalculatorConfiguration
+	14, // 24: buildbarn.configuration.scheduler.InitialSizeClassPageRankStrategyCalculatorConfiguration.minimum_execution_timeout:type_name -> google.protobuf.Duration
+	13, // 25: buildbarn.configuration.scheduler.DemultiplexingActionRouterConfiguration.Backend.platform:type_name -> build.bazel.remote.execution.v2.Platform
+	0,  // 26: buildbarn.configuration.scheduler.DemultiplexingActionRouterConfiguration.Backend.action_router:type_name -> buildbarn.configuration.scheduler.ActionRouterConfiguration
+	27, // [27:27] is the sub-list for method output_type
+	27, // [27:27] is the sub-list for method input_type
+	27, // [27:27] is the sub-list for extension type_name
+	27, // [27:27] is the sub-list for extension extendee
+	0,  // [0:27] is the sub-list for field type_name
 }
 
 func init() {
@@ -940,11 +950,11 @@ func file_github_com_buildbarn_bb_remote_execution_pkg_proto_configuration_sched
 		(*ActionRouterConfiguration_Simple)(nil),
 		(*ActionRouterConfiguration_Demultiplexing)(nil),
 		(*ActionRouterConfiguration_Remote)(nil),
+		(*ActionRouterConfiguration_PlatformPropertyPresence)(nil),
 	}
 	file_github_com_buildbarn_bb_remote_execution_pkg_proto_configuration_scheduler_scheduler_proto_msgTypes[5].OneofWrappers = []any{
 		(*PlatformKeyExtractorConfiguration_Action)(nil),
 		(*PlatformKeyExtractorConfiguration_Static)(nil),
-		(*PlatformKeyExtractorConfiguration_Stripping)(nil),
 	}
 	file_github_com_buildbarn_bb_remote_execution_pkg_proto_configuration_scheduler_scheduler_proto_msgTypes[6].OneofWrappers = []any{
 		(*InvocationKeyExtractorConfiguration_ToolInvocationId)(nil),

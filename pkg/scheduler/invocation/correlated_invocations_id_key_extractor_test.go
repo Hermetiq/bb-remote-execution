@@ -6,6 +6,7 @@ import (
 
 	remoteexecution "github.com/bazelbuild/remote-apis/build/bazel/remote/execution/v2"
 	"github.com/buildbarn/bb-remote-execution/pkg/scheduler/invocation"
+	"github.com/buildbarn/bb-storage/pkg/digest"
 	"github.com/buildbarn/bb-storage/pkg/testutil"
 	"github.com/stretchr/testify/require"
 
@@ -15,7 +16,7 @@ import (
 func TestCorrelatedInvocationsIDInvocationKeyExtractor(t *testing.T) {
 	ctx := context.Background()
 
-	key, err := invocation.CorrelatedInvocationsIDKeyExtractor.ExtractKey(ctx, &remoteexecution.Action{}, &remoteexecution.RequestMetadata{
+	key, err := invocation.CorrelatedInvocationsIDKeyExtractor.ExtractKey(ctx, digest.MustNewFunction("tenant", remoteexecution.DigestFunction_SHA256), &remoteexecution.Action{}, &remoteexecution.RequestMetadata{
 		ToolDetails: &remoteexecution.ToolDetails{
 			ToolName:    "bazel",
 			ToolVersion: "4.2.1",
