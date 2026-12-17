@@ -115,7 +115,7 @@ func TestPersistentWorkerGRPCRoundTrip(t *testing.T) {
 		require.NoError(t, err)
 		response, err := client.ExecuteInPersistentWorker(ctx, request)
 		require.NoError(t, err)
-		workResponse, err := builder.DecodePersistentWorkerResponse(response)
+		workResponse, err := builder.DecodePersistentWorkerResponse(response, prepared.Protocol)
 		require.NoError(t, err)
 		require.Equal(t, test.exitCode, workResponse.ExitCode)
 		responseID, _, _ := strings.Cut(workResponse.Output, "\n")

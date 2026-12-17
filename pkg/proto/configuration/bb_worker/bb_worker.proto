@@ -453,10 +453,13 @@ message RunnerConfiguration {
   // to be configured to ignore this property when selecting workers, for
   // example by using the 'stripping' platform key extractor.
   //
-  // Persistent workers must use the protobuf worker protocol. Bazel does not
-  // tell remote execution services when a rule requires the JSON protocol.
-  // Targets using such rules need to set the execution property
-  // "persistentWorkerProtocol" to "json", which causes their actions to be
+  // Both the Protobuf and JSON worker protocols are supported. Starting with
+  // Bazel 10, actions have a platform property "persistentWorkerProtocol" if
+  // their rule requires a specific one. Older versions of Bazel don't
+  // provide this information, causing actions to fail if they require the
+  // JSON protocol. This can be solved by setting the execution property
+  // "persistentWorkerProtocol" to "json" on targets using such rules. Setting
+  // it to any value other than "json" or "proto" causes the action to be
   // executed without a persistent worker.
   //
   // Files that persistent workers store in their temporary directory remain

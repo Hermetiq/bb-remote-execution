@@ -3,7 +3,9 @@ package builder_test
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -16,6 +18,8 @@ import (
 	"github.com/buildbarn/bb-storage/pkg/digest"
 	"github.com/stretchr/testify/require"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -61,6 +65,12 @@ func TestPersistentWorkerCommandValidation(t *testing.T) {
 		}},
 		{name: "NoMarkedTools", modify: func(action *remoteexecution.Action, command *remoteexecution.Command, inputs map[string]*remoteexecution.FileNode) {
 			inputs["compiler"].NodeProperties = nil
+		}},
+		{name: "JSON", eligible: true, modify: func(action *remoteexecution.Action, command *remoteexecution.Command, inputs map[string]*remoteexecution.FileNode) {
+			action.Platform.Properties[1].Value = "json"
+		}},
+		{name: "UnknownProtocol", invalid: true, modify: func(action *remoteexecution.Action, command *remoteexecution.Command, inputs map[string]*remoteexecution.FileNode) {
+			action.Platform.Properties[1].Value = "protobuf"
 		}},
 		{name: "MissingArguments", invalid: true, modify: func(action *remoteexecution.Action, command *remoteexecution.Command, inputs map[string]*remoteexecution.FileNode) {
 			command.Arguments = nil
@@ -165,6 +175,9 @@ func TestPersistentWorkerCommandCompatibility(t *testing.T) {
 		}},
 		{name: "ClientKey", modify: func(action *remoteexecution.Action, command *remoteexecution.Command, inputs map[string]*remoteexecution.FileNode) {
 			action.Platform.Properties[0].Value = "different-tool-key"
+		}},
+		{name: "Protocol", modify: func(action *remoteexecution.Action, command *remoteexecution.Command, inputs map[string]*remoteexecution.FileNode) {
+			action.Platform.Properties[1].Value = "json"
 		}},
 		{name: "Platform", modify: func(action *remoteexecution.Action, command *remoteexecution.Command, inputs map[string]*remoteexecution.FileNode) {
 			action.Platform.Properties[2].Value = "other-platform"
@@ -293,18 +306,69 @@ func TestDecodePersistentWorkerResponse(t *testing.T) {
 	} {
 		serialized, err := proto.Marshal(workResponse)
 		require.NoError(t, err)
-		decoded, err := builder.DecodePersistentWorkerResponse(&runner_pb.ExecuteInPersistentWorkerResponse{SerializedWorkResponse: serialized})
+		decoded, err := builder.DecodePersistentWorkerResponse(&runner_pb.ExecuteInPersistentWorkerResponse{SerializedWorkResponse: serialized}, runner_pb.CreateSessionRequest_PROTO)
 		require.NoError(t, err)
 		require.True(t, proto.Equal(workResponse, decoded))
 	}
 	for _, workResponse := range []*worker_pb.WorkResponse{{RequestId: 1}, {WasCancelled: true}} {
 		serialized, err := proto.Marshal(workResponse)
 		require.NoError(t, err)
-		_, err = builder.DecodePersistentWorkerResponse(&runner_pb.ExecuteInPersistentWorkerResponse{SerializedWorkResponse: serialized})
+		_, err = builder.DecodePersistentWorkerResponse(&runner_pb.ExecuteInPersistentWorkerResponse{SerializedWorkResponse: serialized}, runner_pb.CreateSessionRequest_PROTO)
 		require.Error(t, err)
 	}
-	_, err := builder.DecodePersistentWorkerResponse(&runner_pb.ExecuteInPersistentWorkerResponse{SerializedWorkResponse: []byte{0xff}})
+	_, err := builder.DecodePersistentWorkerResponse(&runner_pb.ExecuteInPersistentWorkerResponse{SerializedWorkResponse: []byte{0xff}}, runner_pb.CreateSessionRequest_PROTO)
 	require.Error(t, err)
-	_, err = builder.DecodePersistentWorkerResponse(nil)
+	_, err = builder.DecodePersistentWorkerResponse(nil, runner_pb.CreateSessionRequest_PROTO)
 	require.Error(t, err)
+}
+
+func TestPersistentWorkerCommandRequestJSON(t *testing.T) {
+	action, command, inputs := persistentWorkerTestCommand()
+	action.Platform.Properties[1].Value = "json"
+	prepared, err := builder.NewPersistentWorkerCommand(action.Platform, command, digest.MustNewFunction("instance", remoteexecution.DigestFunction_SHA256), inputs, nil)
+	require.NoError(t, err)
+	require.Equal(t, runner_pb.CreateSessionRequest_JSON, prepared.Protocol)
+	request, err := prepared.NewExecuteInPersistentWorkerRequest(context.Background(), "session", func(ctx context.Context, name string) ([]byte, error) {
+		return []byte("--source\n\"quoted\"\n"), nil
+	})
+	require.NoError(t, err)
+
+	// Requests should be identical to those sent by Bazel. Digests are
+	// base64 encoded, on top of already being in hexadecimal form. Fields
+	// that are set to their default value are omitted. Messages are
+	// separated by newlines, meaning they must not contain any.
+	require.NotContains(t, string(request.SerializedWorkRequest), "\n")
+	encodeDigest := func(name string) string {
+		return base64.StdEncoding.EncodeToString([]byte(inputs[name].Digest.Hash))
+	}
+	require.JSONEq(t, fmt.Sprintf(`{
+		"arguments": ["--source", "\"quoted\""],
+		"inputs": [
+			{"path": "args", "digest": %q},
+			{"path": "compiler", "digest": %q},
+			{"path": "source", "digest": %q}
+		]
+	}`, encodeDigest("args"), encodeDigest("compiler"), encodeDigest("source")), string(request.SerializedWorkRequest))
+}
+
+func TestDecodePersistentWorkerResponseJSON(t *testing.T) {
+	decode := func(response string) (*worker_pb.WorkResponse, error) {
+		return builder.DecodePersistentWorkerResponse(
+			&runner_pb.ExecuteInPersistentWorkerResponse{SerializedWorkResponse: []byte(response)},
+			runner_pb.CreateSessionRequest_JSON,
+		)
+	}
+	for response, expected := range map[string]*worker_pb.WorkResponse{
+		`{}`: {},
+		`{"exitCode": 2, "output": "Compiler diagnostics", "requestId": 0}`: {ExitCode: 2, Output: "Compiler diagnostics"},
+		`{"exitCode": 1, "fieldOfFutureVersion": {"a": []}}`:                {ExitCode: 1},
+	} {
+		decoded, err := decode(response)
+		require.NoError(t, err)
+		require.True(t, proto.Equal(expected, decoded))
+	}
+	for _, response := range []string{``, `12`, `[]`, `{"exitCode": "failure"}`, `{"requestId": 1}`, `{"wasCancelled": true}`} {
+		_, err := decode(response)
+		require.Equal(t, codes.DataLoss, status.Code(err), response)
+	}
 }

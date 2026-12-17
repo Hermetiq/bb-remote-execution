@@ -298,9 +298,6 @@ func TestPersistentBuildExecutorFallback(test *testing.T) {
 		{name: "Ordinary", modify: func(action *remoteexecution.Action, command *remoteexecution.Command, directory *remoteexecution.Directory) {
 			action.Platform = nil
 		}},
-		{name: "JSON", modify: func(action *remoteexecution.Action, command *remoteexecution.Command, directory *remoteexecution.Directory) {
-			action.Platform.Properties = append(action.Platform.Properties, &remoteexecution.Platform_Property{Name: "persistentWorkerProtocol", Value: "json"})
-		}},
 		{name: "UnknownProtocol", modify: func(action *remoteexecution.Action, command *remoteexecution.Command, directory *remoteexecution.Directory) {
 			action.Platform.Properties = append(action.Platform.Properties, &remoteexecution.Platform_Property{Name: "persistentWorkerProtocol", Value: "unknown"})
 		}},

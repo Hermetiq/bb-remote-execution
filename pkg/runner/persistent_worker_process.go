@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"sync"
@@ -12,7 +13,7 @@ import (
 // PersistentWorkerProcess spawns and manages a worker process.
 type PersistentWorkerProcess struct {
 	command       *exec.Cmd
-	adapter       *PersistentWorkerAdapter
+	adapter       PersistentWorkerAdapter
 	stdin         *os.File
 	stdout        *os.File
 	executionLock sync.Mutex
@@ -28,11 +29,16 @@ type PersistentWorkerProcess struct {
 // so that the caller can send the same request to a new worker.
 var ErrWorkerExitedBeforeRequest = errors.New("persistent worker exited before the request was sent")
 
+// PersistentWorkerAdapterFactory creates a PersistentWorkerAdapter for a
+// worker, given its standard input and output and the maximum size of
+// responses.
+type PersistentWorkerAdapterFactory func(stdin io.Writer, stdout io.Reader, maximumResponseSizeBytes uint64) PersistentWorkerAdapter
+
 // StartPersistentWorkerProcess starts a long-lived worker using a
 // preconfigured command. It takes ownership of the command and its
 // stdin/stdout pipes, including waiting for process termination. The
 // caller retains ownership of any configured stderr log file.
-func StartPersistentWorkerProcess(command *exec.Cmd, maximumResponseSizeBytes uint64) (*PersistentWorkerProcess, error) {
+func StartPersistentWorkerProcess(command *exec.Cmd, adapterFactory PersistentWorkerAdapterFactory, maximumResponseSizeBytes uint64) (*PersistentWorkerProcess, error) {
 	if command == nil || command.Process != nil || command.Stdin != nil || command.Stdout != nil {
 		return nil, errors.New("persistent worker requires an unstarted command without stdin or stdout")
 	}
@@ -58,7 +64,7 @@ func StartPersistentWorkerProcess(command *exec.Cmd, maximumResponseSizeBytes ui
 
 	process := &PersistentWorkerProcess{
 		command: command,
-		adapter: NewPersistentWorkerAdapter(stdinWriter, stdoutReader, maximumResponseSizeBytes),
+		adapter: adapterFactory(stdinWriter, stdoutReader, maximumResponseSizeBytes),
 		stdin:   stdinWriter,
 		stdout:  stdoutReader,
 		done:    make(chan struct{}),

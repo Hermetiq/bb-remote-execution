@@ -347,9 +347,7 @@ func getPersistentWorkerPlatform(action *remoteexecution.Action, command *remote
 	if properties["persistentWorkerKey"] == "" {
 		return nil, false, nil
 	}
-
-	// TODO: support JSON as well.
-	if protocol := properties["persistentWorkerProtocol"]; protocol != "" && protocol != "proto" {
+	if _, ok := getPersistentWorkerProtocol(platform); !ok {
 		return nil, true, nil
 	}
 	return platform, true, nil
@@ -376,6 +374,7 @@ func (executor *PersistentBuildExecutor) createProcess(ctx context.Context, sess
 		ProcessStderrPath:    directoryPath.Append(persistentWorkerSessionLogsComponent).Append(stderrComponent).GetUNIXString(),
 		ServerLogsDirectory:  directoryPath.Append(persistentWorkerSessionLogsComponent).GetUNIXString(),
 		SessionId:            session.sessionID,
+		Protocol:             prepared.Protocol,
 	})
 	if err != nil {
 		// Unless the runner confirmed that no process was started,
@@ -459,7 +458,7 @@ func (executor *PersistentBuildExecutor) executeInSession(ctx context.Context, s
 	if err != nil {
 		return nil, response, err
 	}
-	workResponse, err := DecodePersistentWorkerResponse(response)
+	workResponse, err := DecodePersistentWorkerResponse(response, prepared.Protocol)
 	return workResponse, response, err
 }
 

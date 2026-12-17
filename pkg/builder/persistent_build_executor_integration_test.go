@@ -40,6 +40,14 @@ import (
 )
 
 func TestPersistentBuildExecutorGRPCRoundTrip(test *testing.T) {
+	for _, protocol := range []string{"proto", "json"} {
+		test.Run(protocol, func(test *testing.T) {
+			testPersistentBuildExecutorGRPCRoundTrip(test, protocol)
+		})
+	}
+}
+
+func testPersistentBuildExecutorGRPCRoundTrip(test *testing.T, protocol string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	ctrl := gomock.NewController(test)
@@ -137,7 +145,7 @@ func TestPersistentBuildExecutorGRPCRoundTrip(test *testing.T) {
 			},
 			{Name: "source", Digest: addBytes([]byte(source))},
 		}}
-		command := &remoteexecution.Command{Arguments: []string{"./" + compilerName, "--mode=proto", "@args"}, WorkingDirectory: "work", OutputPaths: []string{"out/result"}}
+		command := &remoteexecution.Command{Arguments: []string{"./" + compilerName, "--mode=" + protocol, "@args"}, WorkingDirectory: "work", OutputPaths: []string{"out/result"}}
 		if actionIndex == 4 {
 			command.EnvironmentVariables = []*remoteexecution.Command_EnvironmentVariable{{Name: "CHANGED", Value: "true"}}
 		}
@@ -149,6 +157,7 @@ func TestPersistentBuildExecutorGRPCRoundTrip(test *testing.T) {
 			Timeout: durationpb.New(10 * time.Second),
 			Platform: &remoteexecution.Platform{Properties: []*remoteexecution.Platform_Property{
 				{Name: "persistentWorkerKey", Value: "fake-compiler"},
+				{Name: "persistentWorkerProtocol", Value: protocol},
 			}},
 		}
 		actionContext, cancelAction := context.WithCancel(ctx)

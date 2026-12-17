@@ -43,6 +43,11 @@ type persistentRunnerSession struct {
 // session was closed before the request to create it arrived.
 const closedSessionIDRetention = time.Minute
 
+var persistentWorkerAdapterFactories = map[runner_pb.CreateSessionRequest_Protocol]PersistentWorkerAdapterFactory{
+	runner_pb.CreateSessionRequest_PROTO: NewProtoPersistentWorkerAdapter,
+	runner_pb.CreateSessionRequest_JSON:  NewJSONPersistentWorkerAdapter,
+}
+
 // persistentRunnerSessionCreation is a call to CreateSession that is in
 // progress.
 type persistentRunnerSessionCreation struct {
@@ -134,6 +139,10 @@ func (server *PersistentRunner) CreateSession(ctx context.Context, request *runn
 	if err := ctx.Err(); err != nil {
 		return nil, status.FromContextError(err).Err()
 	}
+	adapterFactory, ok := persistentWorkerAdapterFactories[request.GetProtocol()]
+	if !ok {
+		return nil, status.Errorf(codes.InvalidArgument, "Unsupported persistent worker protocol %s", request.GetProtocol())
+	}
 	sessionID := request.GetSessionId()
 	if sessionID == "" {
 		generatedID, err := uuid.NewRandom()
@@ -213,7 +222,7 @@ func (server *PersistentRunner) CreateSession(ctx context.Context, request *runn
 		return nil, util.StatusWrap(err, "Failed to open persistent worker stderr")
 	}
 	command.Stderr = stderr
-	process, err := StartPersistentWorkerProcess(command, server.maximumWorkResponseSizeBytes)
+	process, err := StartPersistentWorkerProcess(command, adapterFactory, server.maximumWorkResponseSizeBytes)
 	stderr.Close()
 	if err != nil {
 		return nil, util.StatusWrapWithCode(err, codes.Internal, "Failed to start persistent worker")

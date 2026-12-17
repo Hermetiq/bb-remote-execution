@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"math"
+	"strings"
 	"testing"
 	"testing/iotest"
 
@@ -13,7 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestPersistentWorkerAdapterWriteRequest(t *testing.T) {
+func TestProtoPersistentWorkerAdapterWriteRequest(t *testing.T) {
 	for _, test := range []struct {
 		name    string
 		payload []byte
@@ -36,7 +37,7 @@ func TestPersistentWorkerAdapterWriteRequest(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var stdin bytes.Buffer
-			protocol := runner.NewPersistentWorkerAdapter(&stdin, bytes.NewReader(nil), 0)
+			protocol := runner.NewProtoPersistentWorkerAdapter(&stdin, bytes.NewReader(nil), 0)
 			written, err := protocol.WriteRequest(test.payload)
 			require.NoError(t, err)
 			require.Equal(t, len(test.frame), written)
@@ -51,7 +52,7 @@ func (writer persistentWorkerWriterFunc) Write(data []byte) (int, error) {
 	return writer(data)
 }
 
-func TestPersistentWorkerAdapterWriteRequestFailure(t *testing.T) {
+func TestProtoPersistentWorkerAdapterWriteRequestFailure(t *testing.T) {
 	writeError := errors.New("write failed")
 	// Payload is 3 bytes; its varint length header is a single byte, so a
 	// "zero bytes written" failure on the header write yields a total of 0,
@@ -77,7 +78,7 @@ func TestPersistentWorkerAdapterWriteRequestFailure(t *testing.T) {
 				}
 				return len(data), nil
 			})
-			protocol := runner.NewPersistentWorkerAdapter(stdin, bytes.NewReader(nil), 0)
+			protocol := runner.NewProtoPersistentWorkerAdapter(stdin, bytes.NewReader(nil), 0)
 			written, err := protocol.WriteRequest([]byte{0xff, 0x00, 0x80})
 			require.ErrorIs(t, err, test.expected)
 			require.Equal(t, test.expectedWritten, written)
@@ -86,7 +87,7 @@ func TestPersistentWorkerAdapterWriteRequestFailure(t *testing.T) {
 	}
 }
 
-func TestPersistentWorkerAdapterReadResponse(t *testing.T) {
+func TestProtoPersistentWorkerAdapterReadResponse(t *testing.T) {
 	for _, test := range []struct {
 		name    string
 		frame   []byte
@@ -109,7 +110,7 @@ func TestPersistentWorkerAdapterReadResponse(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			protocol := runner.NewPersistentWorkerAdapter(io.Discard, iotest.OneByteReader(bytes.NewReader(test.frame)), uint64(len(test.payload)))
+			protocol := runner.NewProtoPersistentWorkerAdapter(io.Discard, iotest.OneByteReader(bytes.NewReader(test.frame)), uint64(len(test.payload)))
 			response, err := protocol.ReadResponse()
 			require.NoError(t, err)
 			require.Equal(t, test.payload, response)
@@ -117,9 +118,9 @@ func TestPersistentWorkerAdapterReadResponse(t *testing.T) {
 	}
 }
 
-func TestPersistentWorkerAdapterConsecutiveFrames(t *testing.T) {
+func TestProtoPersistentWorkerAdapterConsecutiveFrames(t *testing.T) {
 	var stdin bytes.Buffer
-	protocol := runner.NewPersistentWorkerAdapter(&stdin, bytes.NewReader([]byte{2, 0xff, 0x00, 0, 1, 0x80}), 2)
+	protocol := runner.NewProtoPersistentWorkerAdapter(&stdin, bytes.NewReader([]byte{2, 0xff, 0x00, 0, 1, 0x80}), 2)
 	for _, payload := range [][]byte{{0xff, 0x00}, {}, {0x80}} {
 		written, err := protocol.WriteRequest(payload)
 		require.NoError(t, err)
@@ -134,7 +135,7 @@ func TestPersistentWorkerAdapterConsecutiveFrames(t *testing.T) {
 	require.Equal(t, []byte{2, 0xff, 0x00, 0, 1, 0x80}, stdin.Bytes())
 }
 
-func TestPersistentWorkerAdapterReadResponseFailure(t *testing.T) {
+func TestProtoPersistentWorkerAdapterReadResponseFailure(t *testing.T) {
 	readError := errors.New("read failed")
 	for _, test := range []struct {
 		name     string
@@ -149,7 +150,7 @@ func TestPersistentWorkerAdapterReadResponseFailure(t *testing.T) {
 		{name: "PayloadReadError", stdout: io.MultiReader(bytes.NewReader([]byte{3, 0xff}), iotest.ErrReader(readError)), expected: readError},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			protocol := runner.NewPersistentWorkerAdapter(io.Discard, test.stdout, 300)
+			protocol := runner.NewProtoPersistentWorkerAdapter(io.Discard, test.stdout, 300)
 			response, err := protocol.ReadResponse()
 			require.ErrorIs(t, err, test.expected)
 			require.Nil(t, response)
@@ -157,19 +158,19 @@ func TestPersistentWorkerAdapterReadResponseFailure(t *testing.T) {
 	}
 }
 
-func TestPersistentWorkerAdapterReadResponseInvalidLength(t *testing.T) {
+func TestProtoPersistentWorkerAdapterReadResponseInvalidLength(t *testing.T) {
 	for _, header := range [][]byte{
 		bytes.Repeat([]byte{0x80}, binary.MaxVarintLen64),
 		append(bytes.Repeat([]byte{0xff}, binary.MaxVarintLen64-1), 0x02),
 	} {
-		protocol := runner.NewPersistentWorkerAdapter(io.Discard, bytes.NewReader(header), math.MaxUint64)
+		protocol := runner.NewProtoPersistentWorkerAdapter(io.Discard, bytes.NewReader(header), math.MaxUint64)
 		response, err := protocol.ReadResponse()
 		require.Error(t, err)
 		require.Nil(t, response)
 	}
 }
 
-func TestPersistentWorkerAdapterReadResponseSizeLimit(t *testing.T) {
+func TestProtoPersistentWorkerAdapterReadResponseSizeLimit(t *testing.T) {
 	for _, test := range []struct {
 		name    string
 		size    uint64
@@ -182,11 +183,113 @@ func TestPersistentWorkerAdapterReadResponseSizeLimit(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			stdout := bytes.NewReader(append(binary.AppendUvarint(nil, test.size), 0xff))
-			protocol := runner.NewPersistentWorkerAdapter(io.Discard, iotest.OneByteReader(stdout), test.maximum)
+			protocol := runner.NewProtoPersistentWorkerAdapter(io.Discard, iotest.OneByteReader(stdout), test.maximum)
 			response, err := protocol.ReadResponse()
 			require.Error(t, err)
 			require.Nil(t, response)
 			require.Equal(t, 1, stdout.Len())
 		})
 	}
+}
+
+func TestJSONPersistentWorkerAdapterWriteRequest(t *testing.T) {
+	var stdin bytes.Buffer
+	protocol := runner.NewJSONPersistentWorkerAdapter(&stdin, bytes.NewReader(nil), 0)
+	for _, request := range []string{`{"arguments":["a"]}`, `{}`} {
+		written, err := protocol.WriteRequest([]byte(request))
+		require.NoError(t, err)
+		require.Equal(t, len(request)+1, written)
+	}
+	require.Equal(t, "{\"arguments\":[\"a\"]}\n{}\n", stdin.String())
+
+	// The number of bytes written should be reported upon failure, as it
+	// determines whether the request may be sent to another worker.
+	writeError := errors.New("write failed")
+	for _, count := range []int{0, 2} {
+		protocol := runner.NewJSONPersistentWorkerAdapter(persistentWorkerWriterFunc(func([]byte) (int, error) {
+			return count, writeError
+		}), bytes.NewReader(nil), 0)
+		written, err := protocol.WriteRequest([]byte(`{}`))
+		require.ErrorIs(t, err, writeError)
+		require.Equal(t, count, written)
+	}
+}
+
+func TestJSONPersistentWorkerAdapterReadResponse(t *testing.T) {
+	// Responses don't need to be formatted in any specific way.
+	responses := []string{`{"exitCode":1,"output":"}\n{"}`, `{}`, "{\n  \"exitCode\": 2\n}", `{"output":"last"}`}
+	for name, separator := range map[string]string{
+		"Newline":        "\n",
+		"CarriageReturn": "\r\n",
+		"EmptyLines":     "\n\n\n",
+		"None":           "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, newReader := range []func(io.Reader) io.Reader{
+				func(r io.Reader) io.Reader { return r },
+				iotest.OneByteReader,
+			} {
+				protocol := runner.NewJSONPersistentWorkerAdapter(io.Discard, newReader(strings.NewReader(strings.Join(responses, separator)+separator)), 1000)
+				for _, expected := range responses {
+					response, err := protocol.ReadResponse()
+					require.NoError(t, err)
+					require.Equal(t, expected, string(response))
+				}
+				_, err := protocol.ReadResponse()
+				require.Equal(t, io.EOF, err)
+			}
+		})
+	}
+}
+
+func TestJSONPersistentWorkerAdapterReadResponseFailure(t *testing.T) {
+	for name, stdout := range map[string]string{
+		"Empty":     "",
+		"Truncated": `{"exitCode":`,
+		"NotJSON":   "Compiling source files\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := runner.NewJSONPersistentWorkerAdapter(io.Discard, strings.NewReader(stdout), 1000).ReadResponse()
+			require.Error(t, err)
+		})
+	}
+}
+
+func TestJSONPersistentWorkerAdapterReadResponseSizeLimit(t *testing.T) {
+	newResponse := func(sizeBytes int) string {
+		return `{"output":"` + strings.Repeat("x", sizeBytes-13) + `"}`
+	}
+
+	// The limit applies to every response separately, and does not include
+	// the whitespace that separates them.
+	protocol := runner.NewJSONPersistentWorkerAdapter(io.Discard, strings.NewReader(strings.Repeat(newResponse(5000)+"\n", 3)+newResponse(5001)), 5000)
+	for range 3 {
+		response, err := protocol.ReadResponse()
+		require.NoError(t, err)
+		require.Len(t, response, 5000)
+	}
+	_, err := protocol.ReadResponse()
+	require.EqualError(t, err, "persistent worker response size exceeds maximum 5000 bytes")
+
+	// Responses without an end should not be buffered indefinitely.
+	var bytesRead int
+	protocol = runner.NewJSONPersistentWorkerAdapter(io.Discard, readerFunc(func(p []byte) (int, error) {
+		for i := range p {
+			p[i] = ' '
+			if bytesRead+i == 0 {
+				p[i] = '['
+			}
+		}
+		bytesRead += len(p)
+		return len(p), nil
+	}), 5000)
+	_, err = protocol.ReadResponse()
+	require.EqualError(t, err, "persistent worker response size exceeds maximum 5000 bytes")
+	require.LessOrEqual(t, bytesRead, 5000+1024)
+}
+
+type readerFunc func([]byte) (int, error)
+
+func (reader readerFunc) Read(p []byte) (int, error) {
+	return reader(p)
 }
