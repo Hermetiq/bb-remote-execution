@@ -54,7 +54,9 @@ type persistentWorkerSession struct {
 	// Set before asking the runner to start a process. If it's unknown
 	// whether that succeeded, this can be used to stop it.
 	sessionID string
-	retiring  bool
+	// Number of requests sent to the process.
+	requestsCount uint64
+	retiring      bool
 }
 
 type persistentWorkerSessionLease struct {
@@ -92,6 +94,8 @@ type PersistentWorkerSessionPool struct {
 // context must outlive individual actions. SessionCleanupTimeout bounds
 // cleanup independently of action cancellation.
 func NewPersistentWorkerSessionPool(ctx context.Context, runner runner_pb.PersistentRunnerClient, clock clock.Clock, sessionCleanupTimeout time.Duration, resources []PersistentWorkerSessionResources) *PersistentWorkerSessionPool {
+	registerPersistentWorkerPrometheusMetrics()
+
 	sessionPool := &PersistentWorkerSessionPool{
 		lifetimeContext:       ctx,
 		runner:                runner,
@@ -150,9 +154,19 @@ func (sessionPool *PersistentWorkerSessionPool) takeIdle(compatibilityKey [sha25
 	if selected < 0 {
 		return nil, status.Error(codes.FailedPrecondition, "No persistent worker session is available")
 	}
-	session := sessionPool.idle[selected]
-	sessionPool.idle = slices.Delete(sessionPool.idle, selected, selected+1)
-	return session, nil
+	return sessionPool.takeIdleAtIndex(selected), nil
+}
+
+// takeIdleAtIndex removes a session from the list of idle sessions. The
+// pool's lock must be held by the caller.
+func (sessionPool *PersistentWorkerSessionPool) takeIdleAtIndex(index int) *persistentWorkerSession {
+	session := sessionPool.idle[index]
+	sessionPool.idle = slices.Delete(sessionPool.idle, index, index+1)
+	if session.sessionID != "" {
+		persistentWorkerProcessesIdle.Dec()
+		persistentWorkerProcessesBusy.Inc()
+	}
+	return session
 }
 
 // acquire exclusive ownership of a session. Its workspace is either
@@ -163,8 +177,14 @@ func (sessionPool *PersistentWorkerSessionPool) acquire(ctx context.Context, com
 	if err != nil {
 		return nil, err
 	}
-	if session.workspace != nil && (session.isUnusable() || session.compatibilityKey != compatibilityKey) {
-		if err := session.retireWithTimeout(ctx); err != nil {
+	if session.workspace != nil {
+		reason := persistentWorkerStopReasonEvicted
+		if session.isUnusable() {
+			reason = persistentWorkerStopReasonFailed
+		} else if session.compatibilityKey == compatibilityKey {
+			return session, nil
+		}
+		if err := session.retireWithTimeout(ctx, reason); err != nil {
 			sessionPool.release(session)
 			return nil, err
 		}
@@ -175,6 +195,10 @@ func (sessionPool *PersistentWorkerSessionPool) acquire(ctx context.Context, com
 func (sessionPool *PersistentWorkerSessionPool) release(session *persistentWorkerSession) {
 	sessionPool.lock.Lock()
 	sessionPool.idle = append(sessionPool.idle, session)
+	if session.sessionID != "" {
+		persistentWorkerProcessesBusy.Dec()
+		persistentWorkerProcessesIdle.Inc()
+	}
 	sessionPool.lock.Unlock()
 }
 
@@ -185,8 +209,7 @@ func (sessionPool *PersistentWorkerSessionPool) takeUnusable(attempted map[*pers
 	defer sessionPool.lock.Unlock()
 	for index, session := range sessionPool.idle {
 		if _, ok := attempted[session]; !ok && session.workspace != nil && session.isUnusable() {
-			sessionPool.idle = slices.Delete(sessionPool.idle, index, index+1)
-			return session
+			return sessionPool.takeIdleAtIndex(index)
 		}
 	}
 	return nil
@@ -205,7 +228,7 @@ func (sessionPool *PersistentWorkerSessionPool) checkReadiness(ctx context.Conte
 			break
 		}
 		attempted[session] = struct{}{}
-		if err := session.retireWithTimeout(ctx); err != nil {
+		if err := session.retireWithTimeout(ctx, persistentWorkerStopReasonFailed); err != nil {
 			retireErrors = append(retireErrors, err)
 		}
 		sessionPool.release(session)
@@ -236,8 +259,10 @@ func (sessionPool *PersistentWorkerSessionPool) close(ctx context.Context) error
 		return nil
 	}
 	sessionPool.closed = true
-	sessions := sessionPool.idle
-	sessionPool.idle = nil
+	var sessions []*persistentWorkerSession
+	for len(sessionPool.idle) > 0 {
+		sessions = append(sessions, sessionPool.takeIdleAtIndex(0))
+	}
 	sessionPool.lock.Unlock()
 
 	// Stop all processes in parallel, so that the time needed to shut
@@ -248,7 +273,7 @@ func (sessionPool *PersistentWorkerSessionPool) close(ctx context.Context) error
 		wait.Add(1)
 		go func() {
 			defer wait.Done()
-			closeErrors[index] = session.retireWithTimeout(ctx)
+			closeErrors[index] = session.retireWithTimeout(ctx, persistentWorkerStopReasonShutdown)
 			sessionPool.release(session)
 		}()
 	}
@@ -332,33 +357,45 @@ func (session *persistentWorkerSession) isUnusable() bool {
 	return session.retiring || session.workspace.context.Err() != nil
 }
 
+// setProcess is called right before requesting that the runner starts a
+// process having the provided session ID.
+func (session *persistentWorkerSession) setProcess(sessionID string) {
+	session.sessionID = sessionID
+	session.requestsCount = 0
+	persistentWorkerProcessesBusy.Inc()
+}
+
 // forgetProcess is called when the runner reported that the session's
 // process does not exist. This permits a new one to be created.
 func (session *persistentWorkerSession) forgetProcess() {
 	session.pool.removeLease(session.sessionID)
 	session.sessionID = ""
+	persistentWorkerProcessesBusy.Dec()
 }
 
-func (session *persistentWorkerSession) stopProcess(ctx context.Context) error {
+func (session *persistentWorkerSession) stopProcess(ctx context.Context, reason persistentWorkerStopReason) error {
 	if session.sessionID != "" {
 		if _, err := session.pool.runner.CloseSession(ctx, &runner_pb.SessionRequest{SessionId: session.sessionID}); err != nil {
 			return util.StatusWrap(err, "Failed to stop persistent worker session")
 		}
 		session.forgetProcess()
+		persistentWorkerProcessesStoppedTotal.WithLabelValues(string(reason)).Inc()
 	}
 	return nil
 }
 
 // retireWithTimeout stops the session's process and removes its workspace.
 // The place in the pool can be reused afterwards.
-func (session *persistentWorkerSession) retireWithTimeout(ctx context.Context) error {
+func (session *persistentWorkerSession) retireWithTimeout(ctx context.Context, reason persistentWorkerStopReason) error {
 	if session.workspace == nil {
 		return nil
 	}
 	cleanupContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), session.pool.sessionCleanupTimeout)
 	defer cancel()
 	session.retiring = true
-	if err := session.workspace.Close(cleanupContext, session.stopProcess); err != nil {
+	if err := session.workspace.Close(cleanupContext, func(ctx context.Context) error {
+		return session.stopProcess(ctx, reason)
+	}); err != nil {
 		return util.StatusWrap(err, "Failed to retire persistent worker workspace")
 	}
 	session.workspace = nil

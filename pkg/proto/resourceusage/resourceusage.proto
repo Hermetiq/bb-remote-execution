@@ -126,3 +126,13 @@ message InputRootResourceUsage {
   // Addressable Storage (CAS).
   uint64 files_read = 3;
 }
+
+// Usage statistics of the persistent worker that executed a build action.
+// These are only reported if the action was executed by one.
+message PersistentWorkerResourceUsage {
+  // The number of requests that were sent to the persistent worker since it
+  // was started, including the one belonging to this action. This is one if
+  // the worker was started to execute this action, meaning that the action
+  // did not benefit from it being persistent.
+  uint64 requests_count = 1;
+}
