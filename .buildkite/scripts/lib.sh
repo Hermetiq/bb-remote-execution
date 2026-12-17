@@ -80,7 +80,7 @@ require_release_build() {
   [[ "${BUILDKITE_BRANCH:-}" == "main" ]] || die "refusing to release branch '${BUILDKITE_BRANCH:-}': only main can be released"
   [[ "${BUILDKITE_SOURCE:-}" == "ui" ]] ||
     die "refusing to release a build started by '${BUILDKITE_SOURCE:-}': start it in Buildkite's UI"
-  [[ "${RELEASE_VERSION:-}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9]{3})?$ ]] ||
-    die "RELEASE_VERSION is '${RELEASE_VERSION:-}', but must have the form vX.Y.Z or vX.Y.Z-NNN"
+  [[ "${RELEASE_VERSION:-}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9]{3}|-beta\.[1-9][0-9]*)?$ ]] ||
+    die "RELEASE_VERSION is '${RELEASE_VERSION:-}', but must have the form vX.Y.Z, vX.Y.Z-beta.N or vX.Y.Z-NNN"
   [[ "$(git rev-parse HEAD)" == "${BUILDKITE_COMMIT:?}" ]] || die "the checkout doesn't match the build's commit"
 }
