@@ -295,7 +295,9 @@ func TestPersistentWorkerWorkspaceUnmarkedTools(test *testing.T) {
 			actual[entry.Name()] = string(contents)
 			info, err := entry.Info()
 			require.NoError(test, err)
-			require.Equal(test, inputs[entry.Name()].IsExecutable, info.Mode()&0o100 != 0)
+			if runtime.GOOS != "windows" {
+				require.Equal(test, inputs[entry.Name()].IsExecutable, info.Mode()&0o100 != 0)
+			}
 		}
 		require.Equal(test, files, actual)
 
