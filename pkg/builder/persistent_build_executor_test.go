@@ -305,9 +305,6 @@ func TestPersistentBuildExecutorFallback(test *testing.T) {
 			command.Platform = action.Platform
 			action.Platform = &remoteexecution.Platform{}
 		}},
-		{name: "UnmarkedTool", modify: func(action *remoteexecution.Action, command *remoteexecution.Command, directory *remoteexecution.Directory) {
-			directory.Files[1].NodeProperties = nil
-		}},
 		{name: "TooManyInputFiles", modify: func(action *remoteexecution.Action, command *remoteexecution.Command, directory *remoteexecution.Directory) {
 			addPersistentExecutorTestFiles(directory, persistentExecutorTestMaximumInputFiles+1)
 		}},

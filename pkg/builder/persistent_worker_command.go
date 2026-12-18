@@ -41,8 +41,11 @@ type PersistentWorkerCommand struct {
 // The caller must resolve the platform. Worker protocols that are not
 // supported cause an error to be returned.
 // Inputs must contain the complete file manifest, keyed by canonical
-// input-root-relative paths, with tool files marked by bazel_tool_input.
-// A nil platform or missing marked tools returns (nil, nil).
+// input-root-relative paths. Bazel marks the files that belong to the tool
+// with bazel_tool_input. Clients such as Buck2 don't. In that case the
+// client's persistentWorkerKey, which is part of the platform, is what
+// distinguishes tools with different contents.
+// A nil platform returns (nil, nil).
 func NewPersistentWorkerCommand(platform *remoteexecution.Platform, command *remoteexecution.Command, digestFunction digest.Function, inputs map[string]*remoteexecution.FileNode, environmentVariables map[string]string) (*PersistentWorkerCommand, error) {
 	if platform == nil {
 		return nil, nil
@@ -86,6 +89,11 @@ func NewPersistentWorkerCommand(platform *remoteexecution.Platform, command *rem
 		prepared.EnvironmentVariables[variable.GetName()] = variable.GetValue()
 	}
 	maps.Copy(prepared.EnvironmentVariables, environmentVariables)
+	// Buck2 provides every action with a scratch directory of its own.
+	// Requests can't contain environment variables, so a compiler would
+	// only see the one of the first action. Keeping it would prevent
+	// compilers from being reused.
+	delete(prepared.EnvironmentVariables, "BUCK_SCRATCH_PATH")
 
 	toolDirectory := &remoteexecution.Directory{}
 	for _, inputPath := range slices.Sorted(maps.Keys(inputs)) {
@@ -115,10 +123,6 @@ func NewPersistentWorkerCommand(platform *remoteexecution.Platform, command *rem
 			}
 		}
 	}
-	if len(toolDirectory.Files) == 0 {
-		return nil, nil
-	}
-
 	compatibilityKey, err := computePersistentWorkerCompatibilityKey(prepared, platform, digestFunction, toolDirectory)
 	if err != nil {
 		return nil, err

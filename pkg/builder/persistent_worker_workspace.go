@@ -3,11 +3,14 @@ package builder
 import (
 	"context"
 	"errors"
+	"iter"
 	"maps"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 
+	remoteexecution "github.com/bazelbuild/remote-apis/build/bazel/remote/execution/v2"
 	"github.com/buildbarn/bb-remote-execution/pkg/filesystem/pool"
 	"github.com/buildbarn/bb-storage/pkg/digest"
 	"github.com/buildbarn/bb-storage/pkg/filesystem"
@@ -16,6 +19,7 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 )
 
 var persistentWorkerSessionLogsComponent = path.MustNewComponent("session_logs")
@@ -33,6 +37,9 @@ type PersistentWorkerWorkspace struct {
 	characterDevices map[path.Component]filesystem.DeviceNumber
 	preservedPaths   map[string]filesystem.FileType
 	toolInputPaths   map[string]struct{}
+	// The input files of the previous action. Only set if the client
+	// doesn't mark which ones belong to the tool.
+	previousInputs map[string]*remoteexecution.FileNode
 
 	lock        sync.Mutex
 	busy        bool
@@ -40,6 +47,44 @@ type PersistentWorkerWorkspace struct {
 	retiring    bool
 	closing     bool
 	closed      bool
+}
+
+// getPersistentWorkerPreservedPaths returns the paths that need to remain
+// present in the input root while the compiler is running: the working
+// directory, the tool files, and the directories containing them. It also
+// returns the tool files as a set.
+func getPersistentWorkerPreservedPaths(workingDirectory []path.Component, toolInputPaths iter.Seq[string]) (map[string]filesystem.FileType, map[string]struct{}, error) {
+	preservedPaths := map[string]filesystem.FileType{}
+	var workingPath *path.Trace
+	for _, component := range workingDirectory {
+		workingPath = workingPath.Append(component)
+		preservedPaths[workingPath.GetUNIXString()] = filesystem.FileTypeDirectory
+	}
+	toolFiles := map[string]struct{}{}
+	for toolPath := range toolInputPaths {
+		if !validPersistentWorkerInputPath(toolPath) {
+			return nil, nil, status.Error(codes.InvalidArgument, "Invalid persistent worker tool path")
+		}
+		var toolTrace *path.Trace
+		components := strings.Split(toolPath, "/")
+		for componentIndex, name := range components {
+			component, ok := path.NewComponent(name)
+			if !ok {
+				return nil, nil, status.Error(codes.InvalidArgument, "Invalid persistent worker tool path component")
+			}
+			toolTrace = toolTrace.Append(component)
+			fileType := filesystem.FileTypeDirectory
+			if componentIndex == len(components)-1 {
+				fileType = filesystem.FileTypeRegularFile
+			}
+			if existing, ok := preservedPaths[toolTrace.GetUNIXString()]; ok && existing != fileType {
+				return nil, nil, status.Error(codes.InvalidArgument, "Conflicting persistent worker tool paths")
+			}
+			preservedPaths[toolTrace.GetUNIXString()] = fileType
+		}
+		toolFiles[toolPath] = struct{}{}
+	}
+	return preservedPaths, toolFiles, nil
 }
 
 // NewPersistentWorkerWorkspace acquires a uniquely named directory for a
@@ -61,35 +106,9 @@ func NewPersistentWorkerWorkspace(ctx context.Context, creator BuildDirectoryCre
 			workingDirectoryComponents = append(workingDirectoryComponents, component)
 		}
 	}
-	preservedPaths := map[string]filesystem.FileType{}
-	var workingPath *path.Trace
-	for _, component := range workingDirectoryComponents {
-		workingPath = workingPath.Append(component)
-		preservedPaths[workingPath.GetUNIXString()] = filesystem.FileTypeDirectory
-	}
-	toolFiles := map[string]struct{}{}
-	for _, toolPath := range toolInputPaths {
-		if !validPersistentWorkerInputPath(toolPath) {
-			return nil, status.Error(codes.InvalidArgument, "Invalid persistent worker tool path")
-		}
-		var toolTrace *path.Trace
-		components := strings.Split(toolPath, "/")
-		for componentIndex, name := range components {
-			component, ok := path.NewComponent(name)
-			if !ok {
-				return nil, status.Error(codes.InvalidArgument, "Invalid persistent worker tool path component")
-			}
-			toolTrace = toolTrace.Append(component)
-			fileType := filesystem.FileTypeDirectory
-			if componentIndex == len(components)-1 {
-				fileType = filesystem.FileTypeRegularFile
-			}
-			if existing, ok := preservedPaths[toolTrace.GetUNIXString()]; ok && existing != fileType {
-				return nil, status.Error(codes.InvalidArgument, "Conflicting persistent worker tool paths")
-			}
-			preservedPaths[toolTrace.GetUNIXString()] = fileType
-		}
-		toolFiles[toolPath] = struct{}{}
+	preservedPaths, toolFiles, err := getPersistentWorkerPreservedPaths(workingDirectoryComponents, slices.Values(toolInputPaths))
+	if err != nil {
+		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, status.FromContextError(err).Err()
@@ -153,6 +172,55 @@ type PersistentWorkerWorkspaceLease struct {
 // are uploaded.
 // Preparation failures make the workspace unusable until it is closed.
 func (workspace *PersistentWorkerWorkspace) Prepare(ctx context.Context, inputRootDigest digest.Digest, outputHierarchy *OutputHierarchy) (*PersistentWorkerWorkspaceLease, error) {
+	return workspace.acquireLease(ctx, outputHierarchy, func() error {
+		return workspace.prepare(inputRootDigest, outputHierarchy)
+	})
+}
+
+// PrepareWithUnmarkedTools is identical to Prepare, except that it's used if
+// the client doesn't mark which input files belong to the tool. Files that are
+// identical to those of the previous action are preserved. As actions using
+// the same workspace have the same tool, this always includes the tool files.
+// It may also include other files, which the compiler must therefore not
+// modify. Inputs must contain all files in the input root.
+func (workspace *PersistentWorkerWorkspace) PrepareWithUnmarkedTools(ctx context.Context, inputRootDigest digest.Digest, inputs map[string]*remoteexecution.FileNode, outputHierarchy *OutputHierarchy) (*PersistentWorkerWorkspaceLease, error) {
+	return workspace.acquireLease(ctx, outputHierarchy, func() error {
+		// Only keep files that the compiler would see in an
+		// unmodified input root of the new action.
+		if err := workspace.setToolInputs(func(yield func(string) bool) {
+			for inputPath, previous := range workspace.previousInputs {
+				if current, ok := inputs[inputPath]; ok &&
+					proto.Equal(current.Digest, previous.Digest) &&
+					current.IsExecutable == previous.IsExecutable &&
+					!yield(inputPath) {
+					return
+				}
+			}
+		}); err != nil {
+			return err
+		}
+		if err := workspace.prepare(inputRootDigest, outputHierarchy); err != nil {
+			return err
+		}
+		// It isn't known yet which files the next action has in
+		// common with this one, so don't remove any of them when
+		// this action completes.
+		workspace.previousInputs = inputs
+		return workspace.setToolInputs(maps.Keys(inputs))
+	})
+}
+
+func (workspace *PersistentWorkerWorkspace) setToolInputs(toolInputPaths iter.Seq[string]) error {
+	preservedPaths, toolFiles, err := getPersistentWorkerPreservedPaths(workspace.workingDirectory, toolInputPaths)
+	if err != nil {
+		return err
+	}
+	workspace.preservedPaths = preservedPaths
+	workspace.toolInputPaths = toolFiles
+	return nil
+}
+
+func (workspace *PersistentWorkerWorkspace) acquireLease(ctx context.Context, outputHierarchy *OutputHierarchy, prepare func() error) (*PersistentWorkerWorkspaceLease, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, status.FromContextError(err).Err()
 	}
@@ -177,7 +245,7 @@ func (workspace *PersistentWorkerWorkspace) Prepare(ctx context.Context, inputRo
 		stopActionWatch:    context.AfterFunc(ctx, workspace.cancel),
 		stopSessionWatch:   context.AfterFunc(workspace.context, cancel),
 	}
-	if err := workspace.prepare(inputRootDigest, outputHierarchy); err != nil {
+	if err := prepare(); err != nil {
 		workspace.cancel()
 		lease.Release()
 		return nil, err

@@ -40,14 +40,19 @@ import (
 )
 
 func TestPersistentBuildExecutorGRPCRoundTrip(test *testing.T) {
+	markedTool := &remoteexecution.NodeProperties{Properties: []*remoteexecution.NodeProperty{{Name: "bazel_tool_input"}}}
 	for _, protocol := range []string{"proto", "json"} {
 		test.Run(protocol, func(test *testing.T) {
-			testPersistentBuildExecutorGRPCRoundTrip(test, protocol)
+			testPersistentBuildExecutorGRPCRoundTrip(test, protocol, markedTool)
 		})
 	}
+	// Buck2 doesn't mark the files that belong to the tool.
+	test.Run("UnmarkedTool", func(test *testing.T) {
+		testPersistentBuildExecutorGRPCRoundTrip(test, "proto", nil)
+	})
 }
 
-func testPersistentBuildExecutorGRPCRoundTrip(test *testing.T, protocol string) {
+func testPersistentBuildExecutorGRPCRoundTrip(test *testing.T, protocol string, toolProperties *remoteexecution.NodeProperties) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	ctrl := gomock.NewController(test)
@@ -141,11 +146,14 @@ func testPersistentBuildExecutorGRPCRoundTrip(test *testing.T, protocol string) 
 			{Name: "args", Digest: addBytes([]byte(arguments))},
 			{
 				Name: compilerName, Digest: compilerDigest, IsExecutable: true,
-				NodeProperties: &remoteexecution.NodeProperties{Properties: []*remoteexecution.NodeProperty{{Name: "bazel_tool_input"}}},
+				NodeProperties: toolProperties,
 			},
 			{Name: "source", Digest: addBytes([]byte(source))},
 		}}
 		command := &remoteexecution.Command{Arguments: []string{"./" + compilerName, "--mode=" + protocol, "@args"}, WorkingDirectory: "work", OutputPaths: []string{"out/result"}}
+		if toolProperties == nil {
+			command.EnvironmentVariables = []*remoteexecution.Command_EnvironmentVariable{{Name: "BUCK_SCRATCH_PATH", Value: "tmp/" + source}}
+		}
 		if actionIndex == 4 {
 			command.EnvironmentVariables = []*remoteexecution.Command_EnvironmentVariable{{Name: "CHANGED", Value: "true"}}
 		}
