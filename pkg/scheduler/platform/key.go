@@ -55,9 +55,15 @@ func NewKey(instanceNamePrefix digest.InstanceName, platform *remoteexecution.Pl
 	if err := json.Compact(&compactedPlatformJSON, platformJSON); err != nil {
 		return Key{}, util.StatusWrapWithCode(err, codes.InvalidArgument, "Failed to compact marshaled platform message")
 	}
+	// protojson.Marshal() leaves '&', '<' and '>' as is, whereas jsonpb
+	// and json.Marshal() escape them. Escape them as well, as this
+	// string ends up in Prometheus metric labels. Those are matched
+	// exactly by the queries that autoscale workers.
+	var platformString bytes.Buffer
+	json.HTMLEscape(&platformString, compactedPlatformJSON.Bytes())
 	return Key{
 		instanceNamePrefix: instanceNamePrefix,
-		platform:           compactedPlatformJSON.String(),
+		platform:           platformString.String(),
 	}, nil
 }
 
