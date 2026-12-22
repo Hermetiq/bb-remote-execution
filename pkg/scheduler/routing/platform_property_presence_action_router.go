@@ -25,6 +25,12 @@ type platformPropertyPresenceActionRouter struct {
 // the action are known up front. This is not the case for actions that use
 // persistent workers, as the value of "persistentWorkerKey" is a hash of the
 // tool that is used by the action.
+//
+// This router only determines that an action needs to be sent to workers
+// that run persistent workers. To let the action's other platform
+// properties determine which of those workers are used, forward such
+// actions to a DemultiplexingActionRouter that uses
+// platform.StrippingKeyExtractor.
 func NewPlatformPropertyPresenceActionRouter(propertyNames []string, presentActionRouter, absentActionRouter ActionRouter) ActionRouter {
 	propertyNamesMap := make(map[string]struct{}, len(propertyNames))
 	for _, propertyName := range propertyNames {

@@ -33,6 +33,7 @@ go_library(
 go_test(
     name = "routing_test",
     srcs = [
+        "configuration_test.go",
         "demultiplexing_action_router_test.go",
         "platform_property_presence_action_router_test.go",
         "reloadable_action_router_test.go",
@@ -41,6 +42,7 @@ go_test(
     deps = [
         ":routing",
         "//internal/mock",
+        "//pkg/proto/configuration/scheduler",
         "//pkg/proto/remoteactionrouter",
         "//pkg/scheduler/invocation",
         "//pkg/scheduler/platform",
@@ -51,7 +53,10 @@ go_test(
         "@com_github_stretchr_testify//require",
         "@org_golang_google_grpc//codes",
         "@org_golang_google_grpc//status",
+        "@org_golang_google_protobuf//proto",
         "@org_golang_google_protobuf//types/known/anypb",
+        "@org_golang_google_protobuf//types/known/durationpb",
+        "@org_golang_google_protobuf//types/known/emptypb",
         "@org_uber_go_mock//gomock",
     ],
 )
