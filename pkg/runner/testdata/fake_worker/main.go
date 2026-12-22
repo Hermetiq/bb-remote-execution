@@ -12,6 +12,7 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -47,7 +48,7 @@ func main() {
 		}
 		return
 	}
-	if (*mode == "proto" || *mode == "json") && !*persistent {
+	if (*mode == "proto" || *mode == "json" || *mode == "buck2") && !*persistent {
 		fmt.Fprintln(os.Stderr, "Expected --persistent_worker")
 		os.Exit(1)
 	}
@@ -59,7 +60,22 @@ func main() {
 
 func run(mode string) error {
 	workerID := uuid.NewString()
+	var version, scratch string
 	switch mode {
+	case "buck2":
+		scratch = os.Getenv("BUCK_SCRATCH_PATH")
+		if scratch == "" || filepath.IsAbs(scratch) {
+			return fmt.Errorf("expected relative BUCK_SCRATCH_PATH, got %q", scratch)
+		}
+		if _, err := os.Stat(scratch); err != nil {
+			return err
+		}
+		// Like a plugin, the tool version is loaded only at startup.
+		contents, err := os.ReadFile("current")
+		if err != nil {
+			return err
+		}
+		version = string(contents) + ":"
 	case "stuck", "wrapper-exit":
 		// Ignore that standard input gets closed, like a compiler that
 		// is still working on a request.
@@ -128,12 +144,24 @@ func run(mode string) error {
 			// share the CPU with others.
 			for start := getCPUTime(); getCPUTime()-start < time.Duration(milliseconds)*time.Millisecond; {
 			}
-		case "proto":
+		case "proto", "buck2":
+			if scratch != "" {
+				entries, err := os.ReadDir(scratch)
+				if err != nil {
+					return err
+				}
+				if len(entries) != 0 {
+					return fmt.Errorf("scratch directory still contains %q", entries[0].Name())
+				}
+				if err := os.WriteFile(filepath.Join(scratch, "sentinel"), nil, 0o600); err != nil {
+					return err
+				}
+			}
 			workRequest := &worker_pb.WorkRequest{}
 			if err := proto.Unmarshal(request, workRequest); err != nil {
 				return err
 			}
-			exitCode, output := handleWorkRequest(workerID, workRequest.Arguments)
+			exitCode, output := handleWorkRequest(workerID, version, workRequest.Arguments)
 			response, err = proto.Marshal(&worker_pb.WorkResponse{
 				RequestId: workRequest.RequestId, ExitCode: int32(exitCode), Output: output,
 			})
@@ -210,7 +238,7 @@ func runJSON(workerID string, stdin *bufio.Reader) error {
 				return fmt.Errorf("invalid input %#v", input)
 			}
 		}
-		exitCode, output := handleWorkRequest(workerID, request.Arguments)
+		exitCode, output := handleWorkRequest(workerID, "", request.Arguments)
 		response, err := json.Marshal(map[string]any{"exitCode": exitCode, "output": output, "unknownField": true})
 		if err != nil {
 			return err
@@ -221,14 +249,14 @@ func runJSON(workerID string, stdin *bufio.Reader) error {
 	}
 }
 
-func handleWorkRequest(workerID string, arguments []string) (int, string) {
-	if err := compile(arguments); err != nil {
+func handleWorkRequest(workerID, version string, arguments []string) (int, string) {
+	if err := compile(version, arguments); err != nil {
 		return 1, workerID + "\n" + err.Error()
 	}
 	return 0, workerID
 }
 
-func compile(arguments []string) error {
+func compile(version string, arguments []string) error {
 	if len(arguments) != 2 {
 		return fmt.Errorf("expected input and output paths")
 	}
@@ -236,5 +264,5 @@ func compile(arguments []string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(arguments[1], []byte(strings.ToUpper(string(contents))), 0o666)
+	return os.WriteFile(arguments[1], []byte(version+strings.ToUpper(string(contents))), 0o666)
 }

@@ -170,7 +170,7 @@ func TestPersistentWorkerCommandCompatibility(t *testing.T) {
 		{name: "Environment", modify: func(action *remoteexecution.Action, command *remoteexecution.Command, inputs map[string]*remoteexecution.FileNode) {
 			command.EnvironmentVariables[0].Value = "/other/bin"
 		}},
-		{name: "BuckScratchPath", same: true, modify: func(action *remoteexecution.Action, command *remoteexecution.Command, inputs map[string]*remoteexecution.FileNode) {
+		{name: "MarkedToolBuckScratchPath", modify: func(action *remoteexecution.Action, command *remoteexecution.Command, inputs map[string]*remoteexecution.FileNode) {
 			command.EnvironmentVariables = append(command.EnvironmentVariables, &remoteexecution.Command_EnvironmentVariable{
 				Name: "BUCK_SCRATCH_PATH", Value: "buck-out/v2/tmp/root/__target__/javac",
 			})

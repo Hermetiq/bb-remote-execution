@@ -3,6 +3,7 @@ package builder_test
 import (
 	"context"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -136,10 +137,45 @@ func testPersistentBuildExecutorGRPCRoundTrip(test *testing.T, protocol string, 
 	compiler, err := os.ReadFile(executable)
 	require.NoError(test, err)
 	compilerDigest := addBytes(compiler)
+	checkOutput := func(result *remoteexecution.ActionResult, expected string) {
+		test.Helper()
+		require.Len(test, result.OutputFiles, 1)
+		outputDigest, err := digestFunction.NewDigestFromProto(result.OutputFiles[0].Digest)
+		require.NoError(test, err)
+		output, ok := getBytes(outputDigest)
+		require.True(test, ok)
+		require.Equal(test, expected, string(output))
+	}
+	type actionStep struct {
+		source             string
+		version            string
+		reuse              bool
+		fail               bool
+		changedEnvironment bool
+	}
+	steps := []actionStep{
+		{source: "first"},
+		{source: "second", reuse: true},
+		{source: "failure", reuse: true, fail: true},
+		{source: "recovered", reuse: true},
+		{source: "different environment", changedEnvironment: true},
+	}
+	mode := protocol
+	if toolProperties == nil {
+		mode = "buck2"
+		for i := range steps {
+			steps[i].version = "v1"
+		}
+		// Only the target of the symlink changes. Buck2's worker key
+		// covers both regular files and ignores the link selecting one.
+		retargeted := steps[len(steps)-1]
+		retargeted.version = "v2"
+		steps = append(steps, retargeted)
+	}
 	var previousWorkerID uuid.UUID
-	for actionIndex, source := range []string{"first", "second", "failure", "recovered", "different environment"} {
+	for _, step := range steps {
 		arguments := "source\nout/result\n"
-		if actionIndex == 2 {
+		if step.fail {
 			arguments = "missing\nout/result\n"
 		}
 		inputDirectory := &remoteexecution.Directory{Files: []*remoteexecution.FileNode{
@@ -148,14 +184,22 @@ func testPersistentBuildExecutorGRPCRoundTrip(test *testing.T, protocol string, 
 				Name: compilerName, Digest: compilerDigest, IsExecutable: true,
 				NodeProperties: toolProperties,
 			},
-			{Name: "source", Digest: addBytes([]byte(source))},
+			{Name: "source", Digest: addBytes([]byte(step.source))},
 		}}
-		command := &remoteexecution.Command{Arguments: []string{"./" + compilerName, "--mode=" + protocol, "@args"}, WorkingDirectory: "work", OutputPaths: []string{"out/result"}}
+		command := &remoteexecution.Command{Arguments: []string{"./" + compilerName, "--mode=" + mode, "@args"}, WorkingDirectory: "work", OutputPaths: []string{"out/result"}}
+		expectedOutput := strings.ToUpper(step.source)
 		if toolProperties == nil {
-			command.EnvironmentVariables = []*remoteexecution.Command_EnvironmentVariable{{Name: "BUCK_SCRATCH_PATH", Value: "tmp/" + source}}
+			inputDirectory.Files = append(inputDirectory.Files,
+				&remoteexecution.FileNode{Name: "v1", Digest: addBytes([]byte("v1"))},
+				&remoteexecution.FileNode{Name: "v2", Digest: addBytes([]byte("v2"))})
+			inputDirectory.Symlinks = []*remoteexecution.SymlinkNode{{Name: "current", Target: step.version}}
+			scratch := "scratch-" + step.source
+			inputDirectory.Directories = []*remoteexecution.DirectoryNode{{Name: scratch, Digest: addMessage(&remoteexecution.Directory{})}}
+			command.EnvironmentVariables = []*remoteexecution.Command_EnvironmentVariable{{Name: "BUCK_SCRATCH_PATH", Value: scratch}}
+			expectedOutput = step.version + ":" + expectedOutput
 		}
-		if actionIndex == 4 {
-			command.EnvironmentVariables = []*remoteexecution.Command_EnvironmentVariable{{Name: "CHANGED", Value: "true"}}
+		if step.changedEnvironment {
+			command.EnvironmentVariables = append(command.EnvironmentVariables, &remoteexecution.Command_EnvironmentVariable{Name: "CHANGED", Value: "true"})
 		}
 		action := &remoteexecution.Action{
 			CommandDigest: addMessage(command),
@@ -170,8 +214,18 @@ func testPersistentBuildExecutorGRPCRoundTrip(test *testing.T, protocol string, 
 		}
 		actionContext, cancelAction := context.WithCancel(ctx)
 		updates := make(chan *remoteworker.CurrentState_Executing, 10)
-		response := executor.Execute(actionContext, pool.EmptyFilePool, nil, digestFunction,
-			&remoteworker.DesiredState_Executing{Action: action, ActionDigest: addMessage(action)}, updates)
+		request := &remoteworker.DesiredState_Executing{Action: action, ActionDigest: addMessage(action)}
+		var actionExecutor builder.BuildExecutor = executor
+		if step.version == "v2" {
+			actionDigest, err := digestFunction.NewDigestFromProto(request.ActionDigest)
+			require.NoError(test, err)
+			cache := mock.NewMockBlobAccess[*remoteexecution.ActionResult](ctrl)
+			cache.EXPECT().Put(gomock.Any(), actionDigest, gomock.Any()).Do(func(_ context.Context, _ digest.Digest, result *remoteexecution.ActionResult) {
+				checkOutput(result, expectedOutput)
+			})
+			actionExecutor = builder.NewCachingBuildExecutor(executor, mock.NewMockProtoPutter(ctrl), cache, &url.URL{})
+		}
+		response := actionExecutor.Execute(actionContext, pool.EmptyFilePool, nil, digestFunction, request, updates)
 		cancelAction()
 		require.NoError(test, status.ErrorProto(response.Status))
 		diagnosticsDigest, err := digestFunction.NewDigestFromProto(response.Result.StderrDigest)
@@ -181,23 +235,18 @@ func testPersistentBuildExecutorGRPCRoundTrip(test *testing.T, protocol string, 
 		workerIDString, _, _ := strings.Cut(string(diagnostics), "\n")
 		workerID, err := uuid.Parse(workerIDString)
 		require.NoError(test, err)
-		if actionIndex > 0 && actionIndex < 4 {
+		if step.reuse {
 			require.Equal(test, previousWorkerID, workerID)
 		} else {
 			require.NotEqual(test, previousWorkerID, workerID)
 		}
 		previousWorkerID = workerID
-		if actionIndex == 2 {
+		if step.fail {
 			require.Equal(test, int32(1), response.Result.ExitCode)
 			require.Empty(test, response.Result.OutputFiles)
 		} else {
 			require.Equal(test, int32(0), response.Result.ExitCode)
-			require.Len(test, response.Result.OutputFiles, 1)
-			outputDigest, err := digestFunction.NewDigestFromProto(response.Result.OutputFiles[0].Digest)
-			require.NoError(test, err)
-			output, ok := getBytes(outputDigest)
-			require.True(test, ok)
-			require.Equal(test, strings.ToUpper(source), string(output))
+			checkOutput(response.Result, expectedOutput)
 		}
 	}
 	require.NoError(test, executor.Close(context.Background()))
