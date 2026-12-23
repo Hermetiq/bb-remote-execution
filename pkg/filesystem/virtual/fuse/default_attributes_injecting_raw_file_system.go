@@ -25,9 +25,23 @@ type defaultAttributesInjectingRawFileSystem struct {
 // Use cases of this decorator include filling in default
 // entry/attribute validity durations, file modification times, file
 // ownership, etc.
+//
+// Negative validity durations are clamped to zero. This prevents them
+// from wrapping to astronomically large values when cast to the
+// unsigned FUSE protocol fields, which would cause the kernel to cache
+// directory entries and inode attributes for an effectively unbounded
+// amount of time. Callers are expected to validate durations upstream
+// (e.g., in the configuration layer); this clamping is a defense in
+// depth against future regressions.
 func NewDefaultAttributesInjectingRawFileSystem(base RawFileSystem, entryValid, attrValid time.Duration, attr *fuse.Attr) RawFileSystem {
 	entryValidNsec := entryValid.Nanoseconds()
 	attrValidNsec := attrValid.Nanoseconds()
+	if entryValidNsec < 0 {
+		entryValidNsec = 0
+	}
+	if attrValidNsec < 0 {
+		attrValidNsec = 0
+	}
 	return &defaultAttributesInjectingRawFileSystem{
 		RawFileSystem: base,
 

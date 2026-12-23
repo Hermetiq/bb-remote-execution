@@ -223,3 +223,61 @@ func TestDefaultAttributesInjectingRawFileSystem(t *testing.T) {
 		)
 	})
 }
+
+// TestDefaultAttributesInjectingRawFileSystem_NegativeDurationsClamped
+// verifies that negative validity durations are clamped to zero instead
+// of wrapping to astronomically large unsigned values when cast to the
+// FUSE protocol fields (uint64/uint32). Without clamping, a negative
+// duration like -300s wraps to ~1.8e19 seconds, which the kernel clamps
+// to an effectively eternal cache.
+func TestDefaultAttributesInjectingRawFileSystem_NegativeDurationsClamped(t *testing.T) {
+	ctrl := gomock.NewController(t)
+
+	base := mock.NewMockRawFileSystem(ctrl)
+	rfs := fuse.NewDefaultAttributesInjectingRawFileSystem(
+		base,
+		-300*time.Second,
+		-300*time.Second,
+		&go_fuse.Attr{
+			Atime: 1596207097,
+			Mtime: 1596207531,
+		},
+	)
+
+	t.Run("Lookup", func(t *testing.T) {
+		base.EXPECT().Lookup(
+			nil,
+			&go_fuse.InHeader{NodeId: 5},
+			"hello",
+			gomock.Any(),
+		).Return(go_fuse.OK)
+
+		var entryOut go_fuse.EntryOut
+		require.Equal(
+			t,
+			go_fuse.OK,
+			rfs.Lookup(nil, &go_fuse.InHeader{NodeId: 5}, "hello", &entryOut),
+		)
+		require.Equal(t, uint64(0), entryOut.EntryValid, "EntryValid must be clamped to zero, not wrapped")
+		require.Equal(t, uint32(0), entryOut.EntryValidNsec, "EntryValidNsec must be clamped to zero, not wrapped")
+		require.Equal(t, uint64(0), entryOut.AttrValid, "AttrValid in EntryOut must be clamped to zero, not wrapped")
+		require.Equal(t, uint32(0), entryOut.AttrValidNsec, "AttrValidNsec in EntryOut must be clamped to zero, not wrapped")
+	})
+
+	t.Run("GetAttr", func(t *testing.T) {
+		base.EXPECT().GetAttr(
+			nil,
+			&go_fuse.GetAttrIn{InHeader: go_fuse.InHeader{NodeId: 5}},
+			gomock.Any(),
+		).Return(go_fuse.OK)
+
+		var attrOut go_fuse.AttrOut
+		require.Equal(
+			t,
+			go_fuse.OK,
+			rfs.GetAttr(nil, &go_fuse.GetAttrIn{InHeader: go_fuse.InHeader{NodeId: 5}}, &attrOut),
+		)
+		require.Equal(t, uint64(0), attrOut.AttrValid, "AttrValid must be clamped to zero, not wrapped")
+		require.Equal(t, uint32(0), attrOut.AttrValidNsec, "AttrValidNsec must be clamped to zero, not wrapped")
+	})
+}
