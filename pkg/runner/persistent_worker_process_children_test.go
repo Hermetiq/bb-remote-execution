@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"syscall"
 	"testing"
 	"time"
 
@@ -71,4 +73,50 @@ func TestPersistentWorkerProcessChildren(t *testing.T) {
 			require.False(t, sysProcAttr.Setpgid)
 		})
 	}
+}
+
+// TestPersistentWorkerProcessEscapedChildren checks that processes started by
+// a worker that leave its process group (e.g., by calling setsid()) are also
+// killed when the worker is killed. Without walking the parent process ID
+// lineage, such processes would survive the process group kill.
+func TestPersistentWorkerProcessEscapedChildren(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Killing escaped descendants is only implemented on Linux")
+	}
+	ctx, command := newPersistentWorkerProcessCommand(t, "stuck")
+	command.Args = append(command.Args, "--wrap", "--escape")
+	stderrPath := filepath.Join(t.TempDir(), "stderr")
+	stderr, err := os.Create(stderrPath)
+	require.NoError(t, err)
+	defer stderr.Close()
+	command.Stderr = stderr
+	process := startPersistentWorkerProcess(t, command)
+
+	var childProcessID int
+	require.Eventually(t, func() bool {
+		contents, err := os.ReadFile(stderrPath)
+		require.NoError(t, err)
+		line, _, found := bytes.Cut(contents, []byte("\n"))
+		if !found {
+			return false
+		}
+		_, err = fmt.Sscanf(string(line), "child %d", &childProcessID)
+		require.NoError(t, err)
+		return true
+	}, 5*time.Second, time.Millisecond)
+
+	// The child should be running and in its own process group, having
+	// escaped the worker's process group via setsid().
+	require.True(t, isProcessRunning(childProcessID))
+	childPGID, err := syscall.Getpgid(childProcessID)
+	require.NoError(t, err)
+	require.NotEqual(t, command.Process.Pid, childPGID)
+
+	require.NoError(t, process.Close())
+	select {
+	case <-process.Done():
+	case <-ctx.Done():
+		t.Fatal("Worker did not stop")
+	}
+	require.False(t, isProcessRunning(childProcessID))
 }

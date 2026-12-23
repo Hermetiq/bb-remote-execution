@@ -38,6 +38,12 @@ func configurePersistentWorkerCommand(command *exec.Cmd) {
 // children may still be running. Process IDs are not reused while a process
 // group with the same ID exists.
 func killPersistentWorkerProcess(process *os.Process) error {
+	// Kill descendants that left the worker's process group (e.g., by
+	// calling setsid()) before the group kill, while the worker's
+	// process tree is still intact and they can be found by their parent
+	// process IDs. Ignore errors, as ESRCH indicates that nothing is
+	// running anymore.
+	killPersistentWorkerDescendants(process.Pid)
 	// Ignore errors. ESRCH indicates that nothing is running anymore. On
 	// macOS, EPERM is returned if all processes in the group are already
 	// exiting. If the worker itself can't be killed, this is reported below.
@@ -49,9 +55,18 @@ func killPersistentWorkerProcess(process *os.Process) error {
 // been killed and reaped, so that they no longer access its files. Any error
 // other than ESRCH indicates that the process group still exists. Notably, on
 // macOS EPERM is returned while the last processes in the group are exiting.
+// Descendants that left the process group are also waited for on Linux.
 func waitForPersistentWorkerChildren(process *os.Process) {
 	deadline := time.Now().Add(maximumProcessGroupExitDelay)
-	for delay := time.Millisecond; unix.Kill(-process.Pid, 0) != unix.ESRCH && time.Now().Before(deadline); delay = min(2*delay, 50*time.Millisecond) {
+	for delay := time.Millisecond; ; delay = min(2*delay, 50*time.Millisecond) {
+		groupGone := unix.Kill(-process.Pid, 0) == unix.ESRCH
+		descendantsGone := !persistentWorkerHasRunningDescendants(process.Pid)
+		if groupGone && descendantsGone {
+			return
+		}
+		if !time.Now().Before(deadline) {
+			return
+		}
 		time.Sleep(delay)
 	}
 }
