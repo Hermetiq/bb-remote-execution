@@ -138,6 +138,8 @@ message PlatformPropertyPresenceActionRouterConfiguration {
   // Targets that set the execution property "persistentWorkerProtocol"
   // themselves also cause it to be set on their actions that can't use a
   // persistent worker. Ordinary workers don't announce this property either.
+  // Starting with Bazel 10, actions may also have "persistentWorkerProtocol"
+  // set automatically when their rule requires a specific worker protocol.
   // It should be added to this list if such targets exist.
   repeated string platform_property_names = 1;
 
@@ -198,10 +200,12 @@ message PlatformKeyExtractorConfiguration {
     //
     //     actionRouter: {
     //       platformPropertyPresence: {
-    //         platformPropertyNames: ['persistentWorkerKey'],
+    //         platformPropertyNames: [
+    //           'persistentWorkerKey', 'persistentWorkerProtocol'],
     //         presentActionRouter: { demultiplexing: {
     //           platformKeyExtractor: { stripping: {
-    //             propertyNames: ['persistentWorkerKey'],
+    //             propertyNames: [
+    //               'persistentWorkerKey', 'persistentWorkerProtocol'],
     //             base: { action: {} },
     //           } },
     //           backends: [{
