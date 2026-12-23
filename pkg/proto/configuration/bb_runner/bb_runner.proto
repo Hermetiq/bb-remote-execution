@@ -31,6 +31,17 @@ message ApplicationConfiguration {
   bool set_tmpdir_environment_variable = 5;
 
   // Optional helper process for resolving /tmp.
+  //
+  // The helper process (e.g., bb_virtual_tmp) associates a single /tmp
+  // target with the authentication identity of the caller. Because a
+  // single identity can only hold a single /tmp target at a time, it is
+  // only safe to enable this option when this runner executes at most a
+  // single command concurrently per authentication identity. Runners
+  // that execute actions concurrently must either keep concurrency set
+  // to one, or ensure that every in-flight action presents a distinct
+  // identity (e.g., by running one bb_runner process per concurrent
+  // action, each under a distinct UNIX user). Overlapping runs that
+  // share an identity are rejected with a ResourceExhausted error.
   buildbarn.configuration.grpc.ClientConfiguration
       temporary_directory_installer = 6;
 

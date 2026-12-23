@@ -2,17 +2,25 @@ package runner
 
 import (
 	"context"
+	"sync"
 
 	runner_pb "github.com/buildbarn/bb-remote-execution/pkg/proto/runner"
 	"github.com/buildbarn/bb-remote-execution/pkg/proto/tmp_installer"
+	"github.com/buildbarn/bb-storage/pkg/auth"
 	"github.com/buildbarn/bb-storage/pkg/util"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 type temporaryDirectoryInstallingRunner struct {
 	base         runner_pb.RunnerServer
 	tmpInstaller tmp_installer.TemporaryDirectoryInstallerClient
+
+	lock               sync.Mutex
+	inFlightIdentities map[string]struct{}
 }
 
 // NewTemporaryDirectoryInstallingRunner creates a Runner that calls
@@ -23,14 +31,56 @@ type temporaryDirectoryInstallingRunner struct {
 // This gRPC may, for example, remove the /tmp directory on the system
 // and replace it by a symbolic link that points to the directory
 // created by the worker.
+//
+// The temporary directory installer associates a single /tmp target
+// with the authentication identity of the caller. Because a single
+// identity can only hold a single /tmp target at a time, this decorator
+// rejects concurrent Run calls that share the same identity. Runners
+// that execute actions concurrently must ensure that every in-flight
+// action presents a distinct identity (e.g., by running one bb_runner
+// process per concurrent action, each under a distinct UNIX user), or
+// keep concurrency set to one.
 func NewTemporaryDirectoryInstallingRunner(base runner_pb.RunnerServer, tmpInstaller tmp_installer.TemporaryDirectoryInstallerClient) runner_pb.RunnerServer {
 	return &temporaryDirectoryInstallingRunner{
-		base:         base,
-		tmpInstaller: tmpInstaller,
+		base:               base,
+		tmpInstaller:       tmpInstaller,
+		inFlightIdentities: map[string]struct{}{},
 	}
 }
 
+// temporaryDirectoryInstallerIdentityKey derives the key that the
+// temporary directory installer uses to associate a /tmp target with a
+// caller. It mirrors the implementation of
+// UserSettableSymlink.InstallTemporaryDirectory, so that this
+// decorator's notion of identity matches the installer's and overlapping
+// runs are detected for the exact identities that would collide.
+func temporaryDirectoryInstallerIdentityKey(ctx context.Context) string {
+	publicAuthenticationMetadata, _ := auth.AuthenticationMetadataFromContext(ctx).GetPublicProto()
+	return protojson.Format(publicAuthenticationMetadata)
+}
+
 func (r *temporaryDirectoryInstallingRunner) Run(ctx context.Context, request *runner_pb.RunRequest) (*runner_pb.RunResponse, error) {
+	// The temporary directory installer can only hold a single /tmp
+	// target per authentication identity at a time. Allowing two Run
+	// calls with the same identity to execute concurrently would cause
+	// the second InstallTemporaryDirectory call to overwrite the first
+	// action's /tmp target mid-run, leaking temporary files across
+	// actions. Reject the overlapping Run instead of corrupting
+	// silently.
+	identityKey := temporaryDirectoryInstallerIdentityKey(ctx)
+	r.lock.Lock()
+	if _, ok := r.inFlightIdentities[identityKey]; ok {
+		r.lock.Unlock()
+		return nil, status.Error(codes.ResourceExhausted, "Temporary directory installer does not support concurrent actions for the same identity")
+	}
+	r.inFlightIdentities[identityKey] = struct{}{}
+	r.lock.Unlock()
+	defer func() {
+		r.lock.Lock()
+		delete(r.inFlightIdentities, identityKey)
+		r.lock.Unlock()
+	}()
+
 	if _, err := r.tmpInstaller.InstallTemporaryDirectory(ctx, &tmp_installer.InstallTemporaryDirectoryRequest{
 		TemporaryDirectory: request.TemporaryDirectory,
 	}); err != nil {
