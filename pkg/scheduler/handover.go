@@ -389,7 +389,7 @@ func ExecuteTakeOver(
 			return status.Errorf(codes.Unavailable, "Leader did not confirm leadership transfer past epoch %d", leaseEpoch)
 		}
 		resolveCtx, resolveCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		current, resolveErr := coordinatorClient.GetLeadership(resolveCtx, &coordinator.GetLeadershipRequest{})
+		current, resolveErr := coordinatorClient.GetLeadership(resolveCtx, &coordinator.GetLeadershipRequest{FencePendingTransfer: true})
 		resolveCancel()
 		if resolveErr != nil || current.GetLeader().GetLeaderId() != selfEndpoints.GetLeaderId() || current.GetLeaseEpoch() <= leaseEpoch {
 			return status.Errorf(codes.Unavailable, "Leadership transfer was not confirmed: stream=%v, coordinator=%v", recvErr, resolveErr)
