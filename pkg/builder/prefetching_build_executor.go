@@ -227,6 +227,24 @@ func (dp *directoryPrefetcher) shouldPrefetch(pathHashes access.PathHashes) bool
 	return dp.bloomFilter.Contains(pathHashes)
 }
 
+// fetchChunkMapping fetches the chunk mapping of a blob, returning
+// NotFound if it has none.
+//
+// Servers return Unimplemented if a chunk mapping is requested for a
+// blob that they store as a single chunk, regardless of whether the
+// blob exists. Returning that to the caller would hide that the blob is
+// absent, and prevent clients from uploading it again. This mirrors the
+// behavior of cas.FetchChunkMapping in the Bazel-patched bb-storage, so
+// that prefetchFile behaves identically under the Bazel and Go-modules
+// dependency views.
+func fetchChunkMapping(ctx context.Context, chunkMappingFetcher chunk.MappingFetcher, d digest.Digest) (chunk.Mapping, error) {
+	mapping, err := chunkMappingFetcher.FetchChunkMapping(ctx, d)
+	if status.Code(err) == codes.Unimplemented {
+		return chunk.Mapping{}, util.StatusWrapWithCode(err, codes.NotFound, "Blob has no chunk mapping")
+	}
+	return mapping, err
+}
+
 // prefetchFile ensures that the data making up a file is present in the
 // Chunk Storage (CS). Translating any NOT_FOUND errors to a
 // FAILED_PRECONDITION error. For files consisting of multiple chunks a
@@ -252,7 +270,7 @@ func (dp *directoryPrefetcher) prefetchFile(ctx context.Context, d digest.Digest
 		if err == nil || status.Code(err) != codes.NotFound {
 			return re_cas.FailedPreconditionOnMissingBlob(d, err)
 		}
-		mapping, mappingErr := cas.FetchChunkMapping(ctx, dp.readInfo.ChunkMappingFetcher, d)
+		mapping, mappingErr := fetchChunkMapping(ctx, dp.readInfo.ChunkMappingFetcher, d)
 		if mappingErr == nil {
 			return re_cas.FailedPreconditionOnMissingBlob(d, dp.prefetchChunks(ctx, d, mapping))
 		}
@@ -261,7 +279,7 @@ func (dp *directoryPrefetcher) prefetchFile(ctx context.Context, d digest.Digest
 		}
 		return re_cas.FailedPreconditionOnMissingBlob(d, err)
 	}
-	mapping, mappingErr := cas.FetchChunkMapping(ctx, dp.readInfo.ChunkMappingFetcher, d)
+	mapping, mappingErr := fetchChunkMapping(ctx, dp.readInfo.ChunkMappingFetcher, d)
 	if mappingErr == nil {
 		return re_cas.FailedPreconditionOnMissingBlob(d, dp.prefetchChunks(ctx, d, mapping))
 	}
