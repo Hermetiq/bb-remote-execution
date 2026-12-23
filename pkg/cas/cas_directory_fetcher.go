@@ -59,9 +59,12 @@ func (df *casDirectoryFetcher) GetTreeRootDirectory(ctx context.Context, treeDig
 	}
 
 	var rootDirectory *remoteexecution.Directory
-	err = util.VisitProtoBytesFields(r, func(fieldNumber protowire.Number, offsetBytes, sizeBytes int64, fieldReader io.Reader) error {
+	if err := util.VisitProtoBytesFields(r, func(fieldNumber protowire.Number, offsetBytes, sizeBytes int64, fieldReader io.Reader) error {
 		if fieldNumber != blobstore.TreeRootFieldNumber {
 			return nil
+		}
+		if rootDirectory != nil {
+			return status.Error(codes.InvalidArgument, "Tree contains multiple root directories")
 		}
 
 		if sizeBytes > df.maximumDirectorySizeBytes {
@@ -79,16 +82,20 @@ func (df *casDirectoryFetcher) GetTreeRootDirectory(ctx context.Context, treeDig
 		}
 
 		rootDirectory = &dir
-		return errTargetFound
-	})
-
-	if rootDirectory == nil {
-		if err != nil {
-			return nil, err
+		return nil
+	}); err != nil {
+		// Any errors generated above may be caused by data corruption
+		// on the Tree object. Force reading the Tree until completion,
+		// so that the stream reader's digest verification runs, and
+		// prefer read errors over any errors generated above.
+		if _, copyErr := io.Copy(io.Discard, r); copyErr != nil {
+			err = copyErr
 		}
+		return nil, err
+	}
+	if rootDirectory == nil {
 		return nil, status.Error(codes.InvalidArgument, "Tree does not contain a root directory")
 	}
-
 	return rootDirectory, nil
 }
 
