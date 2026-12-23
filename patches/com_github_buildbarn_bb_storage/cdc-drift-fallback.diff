@@ -438,3 +438,185 @@ index 76036ea..319af88 100644
  }
  
  // validatingMappingReader is an io.Reader that stitches together the
+diff --git pkg/blobstore/grpcservers/content_addressable_storage_server.go pkg/blobstore/grpcservers/content_addressable_storage_server.go
+index e5b2d13..76a3c5a 100644
+--- pkg/blobstore/grpcservers/content_addressable_storage_server.go
++++ pkg/blobstore/grpcservers/content_addressable_storage_server.go
+@@ -433,11 +433,17 @@ func (s *contentAddressableStorageServer) SplitBlob(ctx context.Context, in *rem
+ 		return nil, err
+ 	}
+ 
+-	if cas.IsSingleChunk(params, blobDigest) {
+-		return nil, status.Error(codes.Unimplemented, "This server does not implement trivial GetChunkMappings")
+-	}
+ 	chunkMapping, err := s.chunkMappingStorage.Get(ctx, blobDigest)
+ 	if err != nil {
++		// A blob that is small enough to be stored as a single chunk
++		// under the current parameters may still have been written as
++		// multiple chunks under different CDC parameters (parameter
++		// drift). Only refuse with Unimplemented when no mapping is
++		// present, so that pre-existing mappings remain reachable after
++		// MinChunkSizeBytes is raised.
++		if cas.IsSingleChunk(params, blobDigest) && status.Code(err) == codes.NotFound {
++			return nil, status.Error(codes.Unimplemented, "This server does not implement trivial GetChunkMappings")
++		}
+ 		return nil, err
+ 	}
+ 
+@@ -472,11 +478,17 @@ func (s *contentAddressableStorageServer) GetChunkMapping(in *remoteexecution.Ge
+ 		return err
+ 	}
+ 
+-	if cas.IsSingleChunk(params, blobDigest) {
+-		return status.Error(codes.Unimplemented, "This server does not implement trivial GetChunkMappings")
+-	}
+ 	chunkMapping, err := s.chunkMappingStorage.Get(stream.Context(), blobDigest)
+ 	if err != nil {
++		// A blob that is small enough to be stored as a single chunk
++		// under the current parameters may still have been written as
++		// multiple chunks under different CDC parameters (parameter
++		// drift). Only refuse with Unimplemented when no mapping is
++		// present, so that pre-existing mappings remain reachable after
++		// MinChunkSizeBytes is raised.
++		if cas.IsSingleChunk(params, blobDigest) && status.Code(err) == codes.NotFound {
++			return status.Error(codes.Unimplemented, "This server does not implement trivial GetChunkMappings")
++		}
+ 		return err
+ 	}
+ 
+diff --git pkg/blobstore/grpcservers/content_addressable_storage_server_test.go pkg/blobstore/grpcservers/content_addressable_storage_server_test.go
+index e2f7015..4356ba4 100644
+--- pkg/blobstore/grpcservers/content_addressable_storage_server_test.go
++++ pkg/blobstore/grpcservers/content_addressable_storage_server_test.go
+@@ -660,21 +660,31 @@ func TestContentAddressableStorageServerSplitBlobSingleChunk(t *testing.T) {
+ 		DigestFunction: remoteexecution.DigestFunction_SHA256,
+ 	}
+ 
++	instanceName, err := digest.NewInstanceName(request.InstanceName)
++	require.NoError(t, err)
++	digestFunction, err := instanceName.GetDigestFunction(request.DigestFunction, len(request.BlobDigest.Hash))
++	require.NoError(t, err)
++	blobDigest, err := digestFunction.NewDigestFromProto(request.BlobDigest)
++	require.NoError(t, err)
++
+ 	chunkStorage := mock.NewMockBlobAccess[*chunk.Chunk](ctrl)
+ 	chunkMappingStorage := mock.NewMockBlobAccess[chunk.Mapping](ctrl)
+ 	cdcParametersFetcher := mock.NewMockCDCParametersFetcher(ctrl)
+ 
+ 	// The blob is small enough to fit in a single chunk. Such blobs
+-	// have no chunk mapping in storage, so splitting them is refused.
++	// have no chunk mapping in storage, so splitting them is refused
++	// with Unimplemented after the Chunk Mapping Storage is consulted
++	// and reports that no mapping is present.
+ 	cdcParametersFetcher.EXPECT().FetchCDCParameters(
+ 		gomock.Any(),
+ 		mustNewInstanceName("my_instance_name"),
+ 	).Return(&remoteexecution.RepMaxCdcParams{MinChunkSizeBytes: 1 << 20, HorizonSizeBytes: 2 << 20}, nil)
++	chunkMappingStorage.EXPECT().Get(ctx, blobDigest).Return(chunk.Mapping{}, status.Error(codes.NotFound, "Blob not found"))
+ 
+ 	readerPutter := mock.NewMockReaderPutter(ctrl)
+ 	contentAddressableStorageServer := grpcservers.NewContentAddressableStorageServer(chunkStorage, chunkMappingStorage, cdcParametersFetcher, readerPutter, allowAllAuthorizer, allowAllAuthorizer, 200, 1000)
+ 
+-	_, err := contentAddressableStorageServer.SplitBlob(ctx, request)
++	_, err = contentAddressableStorageServer.SplitBlob(ctx, request)
+ 	testutil.RequireEqualStatus(t, status.Error(codes.Unimplemented, "This server does not implement trivial GetChunkMappings"), err)
+ }
+ 
+@@ -690,24 +700,94 @@ func TestContentAddressableStorageServerSplitBlobNotFound(t *testing.T) {
+ 		DigestFunction: remoteexecution.DigestFunction_SHA256,
+ 	}
+ 
++	instanceName, err := digest.NewInstanceName(request.InstanceName)
++	require.NoError(t, err)
++	digestFunction, err := instanceName.GetDigestFunction(request.DigestFunction, len(request.BlobDigest.Hash))
++	require.NoError(t, err)
++	blobDigest, err := digestFunction.NewDigestFromProto(request.BlobDigest)
++	require.NoError(t, err)
++
+ 	chunkStorage := mock.NewMockBlobAccess[*chunk.Chunk](ctrl)
+ 	chunkMappingStorage := mock.NewMockBlobAccess[chunk.Mapping](ctrl)
+ 	cdcParametersFetcher := mock.NewMockCDCParametersFetcher(ctrl)
+ 
+-	// A single-chunk blob that does not exist. The trivial split is
+-	// refused before any storage interaction.
++	// A single-chunk blob that does not exist. The Chunk Mapping
++	// Storage is consulted first; only when no mapping is present is
++	// the trivial split refused.
+ 	cdcParametersFetcher.EXPECT().FetchCDCParameters(
+ 		gomock.Any(),
+ 		mustNewInstanceName("my_instance_name"),
+ 	).Return(&remoteexecution.RepMaxCdcParams{MinChunkSizeBytes: 1 << 20, HorizonSizeBytes: 2 << 20}, nil)
++	chunkMappingStorage.EXPECT().Get(ctx, blobDigest).Return(chunk.Mapping{}, status.Error(codes.NotFound, "Blob not found"))
+ 
+ 	readerPutter := mock.NewMockReaderPutter(ctrl)
+ 	contentAddressableStorageServer := grpcservers.NewContentAddressableStorageServer(chunkStorage, chunkMappingStorage, cdcParametersFetcher, readerPutter, allowAllAuthorizer, allowAllAuthorizer, 200, 1000)
+ 
+-	_, err := contentAddressableStorageServer.SplitBlob(ctx, request)
++	_, err = contentAddressableStorageServer.SplitBlob(ctx, request)
+ 	testutil.RequireEqualStatus(t, status.Error(codes.Unimplemented, "This server does not implement trivial GetChunkMappings"), err)
+ }
+ 
++// TestContentAddressableStorageServerSplitBlobDriftRecovery verifies
++// that a chunk mapping that exists for a blob that is sub-threshold
++// under the current CDC parameters is still served. This is the
++// "MinChunkSizeBytes increased" drift scenario: a blob written as
++// multiple chunks becomes sub-threshold after the parameters change,
++// but its mapping remains present and must stay reachable.
++func TestContentAddressableStorageServerSplitBlobDriftRecovery(t *testing.T) {
++	ctrl, ctx := gomock.WithContext(context.Background(), t)
++
++	request := &remoteexecution.SplitBlobRequest{
++		BlobDigest: &remoteexecution.Digest{
++			Hash:      "409a7f83ac6b31dc8c77e3ec18038f209bd2f545e0f4177c2e2381aa4e067b49",
++			SizeBytes: 16,
++		},
++		InstanceName:   "my_instance_name",
++		DigestFunction: remoteexecution.DigestFunction_SHA256,
++	}
++
++	instanceName, err := digest.NewInstanceName(request.InstanceName)
++	require.NoError(t, err)
++	digestFunction, err := instanceName.GetDigestFunction(request.DigestFunction, len(request.BlobDigest.Hash))
++	require.NoError(t, err)
++	blobDigest, err := digestFunction.NewDigestFromProto(request.BlobDigest)
++	require.NoError(t, err)
++
++	chunk1Digest, err := digestFunction.NewDigestFromProto(&remoteexecution.Digest{
++		Hash:      "409a7f83ac6b31dc8c77e3ec18038f209bd2f545e0f4177c2e2381aa4e067b49",
++		SizeBytes: 8,
++	})
++	require.NoError(t, err)
++	chunk2Digest, err := digestFunction.NewDigestFromProto(&remoteexecution.Digest{
++		Hash:      "409a7f83ac6b31dc8c77e3ec18038f209bd2f545e0f4177c2e2381aa4e067b49",
++		SizeBytes: 8,
++	})
++	require.NoError(t, err)
++
++	chunkStorage := mock.NewMockBlobAccess[*chunk.Chunk](ctrl)
++	chunkMappingStorage := mock.NewMockBlobAccess[chunk.Mapping](ctrl)
++	cdcParametersFetcher := mock.NewMockCDCParametersFetcher(ctrl)
++
++	// The blob is 16 bytes, which is below twice the minimum chunk size
++	// of 1 MiB. Under the current parameters it would be stored as a
++	// single chunk, but a mapping exists from when it was written under
++	// smaller parameters.
++	cdcParametersFetcher.EXPECT().FetchCDCParameters(
++		gomock.Any(),
++		mustNewInstanceName("my_instance_name"),
++	).Return(&remoteexecution.RepMaxCdcParams{MinChunkSizeBytes: 1 << 20, HorizonSizeBytes: 2 << 20}, nil)
++	storedChunkMapping, err := chunk.NewMappingFromDigests([]digest.Digest{chunk1Digest, chunk2Digest}, 16, false)
++	require.NoError(t, err)
++	chunkMappingStorage.EXPECT().Get(ctx, blobDigest).Return(storedChunkMapping, nil)
++
++	readerPutter := mock.NewMockReaderPutter(ctrl)
++	contentAddressableStorageServer := grpcservers.NewContentAddressableStorageServer(chunkStorage, chunkMappingStorage, cdcParametersFetcher, readerPutter, allowAllAuthorizer, allowAllAuthorizer, 200, 1000)
++
++	response, err := contentAddressableStorageServer.SplitBlob(ctx, request)
++	require.NoError(t, err)
++	require.Len(t, response.ChunkDigests, 2)
++	require.Equal(t, remoteexecution.ChunkingFunction_REP_MAX_CDC, response.ChunkingFunction)
++}
++
+ func TestContentAddressableStorageServerSpliceBlob(t *testing.T) {
+ 	ctrl, ctx := gomock.WithContext(context.Background(), t)
+ 
