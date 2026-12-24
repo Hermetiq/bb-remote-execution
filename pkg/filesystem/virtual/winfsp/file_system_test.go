@@ -3145,6 +3145,159 @@ func TestWinFSPFileSystemRenameThenCleanup(t *testing.T) {
 		file.EXPECT().VirtualClose(virtual.ShareMaskWrite)
 		fs.Close(ref, handle2)
 	})
+
+	t.Run("CaseInsensitiveSiblingHandleDeleteOnCloseUsesRenamedLocation", func(t *testing.T) {
+		// On a case-insensitive mount the same entry may be opened
+		// under different-cased spellings (e.g. "A.TXT" and "a.txt"),
+		// both resolving to the same underlying node. A rename through
+		// one handle must update the open-handle records of ALL handles
+		// referring to the renamed entry, so that delete-on-close through
+		// a sibling handle targets the file's new location.
+		//
+		// Without the fix, updateLocationAfterRename compared
+		// path.Component values with a raw, case-sensitive ==, leaving
+		// the sibling handle opened as "a.txt" pointing at the stale
+		// pre-rename name. Delete-on-close through that handle would
+		// then call VirtualRemove with the stale name, either failing
+		// silently (leaking the renamed entry) or, worse, deleting an
+		// unrelated file later created at the stale name.
+		rootDirectory := mock.NewMockVirtualDirectory(ctrl)
+		file := mock.NewMockVirtualLeaf(ctrl)
+
+		fs := winfsp.NewFileSystem(rootDirectory, false)
+		ref := &ffi.FileSystemRef{}
+
+		// Open \A.TXT (handle1) and \a.txt (handle2). Both resolve to
+		// the same leaf, as a case-insensitive VFS would.
+		expectOpenFile(rootDirectory, "A.TXT", file, 700)
+		var info1 ffi.FSP_FSCTL_FILE_INFO
+		handle1, err := fs.Create(ref, "\\A.TXT", 0, windows.FILE_WRITE_DATA, 0, nil, 0, &info1)
+		require.NoError(t, err)
+
+		expectOpenFile(rootDirectory, "a.txt", file, 700)
+		var info2 ffi.FSP_FSCTL_FILE_INFO
+		handle2, err := fs.Create(ref, "\\a.txt", 0, windows.FILE_WRITE_DATA, 0, nil, 0, &info2)
+		require.NoError(t, err)
+
+		// Rename via handle1: \A.TXT -> \B.TXT. VirtualRename is
+		// called with handle1's stored spelling ("A.TXT").
+		rootDirectory.EXPECT().VirtualLookup(
+			gomock.Any(),
+			path.MustNewComponent("B.TXT"),
+			virtual.AttributesMaskFileType,
+			gomock.Any(),
+		).Return(virtual.DirectoryChild{}, virtual.StatusErrNoEnt)
+		rootDirectory.EXPECT().VirtualRename(
+			gomock.Any(),
+			path.MustNewComponent("A.TXT"),
+			rootDirectory,
+			path.MustNewComponent("B.TXT"),
+		).Return(virtual.ChangeInfo{}, virtual.ChangeInfo{}, virtual.StatusOK)
+
+		require.NoError(t, fs.Rename(ref, handle1, "\\A.TXT", "\\B.TXT", false))
+
+		// Close handle1 first (no delete; handle2 is still open).
+		fs.Cleanup(ref, handle1, "\\B.TXT", 0)
+		file.EXPECT().VirtualClose(virtual.ShareMaskWrite)
+		fs.Close(ref, handle1)
+
+		// Delete-on-close via handle2 (the sibling opened as "a.txt").
+		// After the fix, handle2's record points at the new name
+		// "B.TXT", so VirtualRemove must be called with "B.TXT".
+		// Without the fix, handle2's record would still hold "a.txt",
+		// and gomock would fail on the unexpected VirtualRemove call
+		// (in the real VFS the stale remove would fail or delete an
+		// unrelated file).
+		rootDirectory.EXPECT().VirtualRemove(
+			gomock.Any(),
+			path.MustNewComponent("B.TXT"),
+			false,
+			true,
+		).Return(virtual.ChangeInfo{}, virtual.StatusOK)
+		fs.Cleanup(ref, handle2, "\\B.TXT", ffi.FspCleanupDelete)
+		file.EXPECT().VirtualClose(virtual.ShareMaskWrite)
+		fs.Close(ref, handle2)
+	})
+
+	t.Run("CaseInsensitiveSiblingHandleSetReparsePointUsesRenamedLocation", func(t *testing.T) {
+		// The same case-mismatch scenario also affects SetReparsePoint,
+		// which removes and recreates the entry under the handle record's
+		// (parent, name). After a rename through a sibling handle opened
+		// with a different casing, SetReparsePoint must operate on the
+		// new name; without the fix it would target the stale name and
+		// fail with STATUS_OBJECT_NAME_NOT_FOUND.
+		rootDirectory := mock.NewMockVirtualDirectory(ctrl)
+		file := mock.NewMockVirtualLeaf(ctrl)
+		symlink := mock.NewMockVirtualLeaf(ctrl)
+
+		fs := winfsp.NewFileSystem(rootDirectory, false)
+		ref := &ffi.FileSystemRef{}
+
+		// Open \A.TXT (handle1) and \a.txt (handle2), same leaf.
+		expectOpenFile(rootDirectory, "A.TXT", file, 701)
+		var info1 ffi.FSP_FSCTL_FILE_INFO
+		handle1, err := fs.Create(ref, "\\A.TXT", 0, windows.FILE_WRITE_DATA, 0, nil, 0, &info1)
+		require.NoError(t, err)
+
+		expectOpenFile(rootDirectory, "a.txt", file, 701)
+		var info2 ffi.FSP_FSCTL_FILE_INFO
+		handle2, err := fs.Create(ref, "\\a.txt", 0, windows.FILE_WRITE_DATA, 0, nil, 0, &info2)
+		require.NoError(t, err)
+
+		// Rename via handle1: \A.TXT -> \B.TXT.
+		rootDirectory.EXPECT().VirtualLookup(
+			gomock.Any(),
+			path.MustNewComponent("B.TXT"),
+			virtual.AttributesMaskFileType,
+			gomock.Any(),
+		).Return(virtual.DirectoryChild{}, virtual.StatusErrNoEnt)
+		rootDirectory.EXPECT().VirtualRename(
+			gomock.Any(),
+			path.MustNewComponent("A.TXT"),
+			rootDirectory,
+			path.MustNewComponent("B.TXT"),
+		).Return(virtual.ChangeInfo{}, virtual.ChangeInfo{}, virtual.StatusOK)
+
+		require.NoError(t, fs.Rename(ref, handle1, "\\A.TXT", "\\B.TXT", false))
+
+		// Close handle1 (no delete; handle2 still open).
+		fs.Cleanup(ref, handle1, "\\B.TXT", 0)
+		file.EXPECT().VirtualClose(virtual.ShareMaskWrite)
+		fs.Close(ref, handle1)
+
+		// SetReparsePoint via handle2 (the sibling opened as "a.txt").
+		// After the fix, handle2's record points at "B.TXT", so both
+		// VirtualRemove and VirtualMknod must use "B.TXT". Without the
+		// fix, VirtualRemove would be called with the stale "a.txt".
+		rootDirectory.EXPECT().VirtualRemove(
+			gomock.Any(),
+			path.MustNewComponent("B.TXT"),
+			true,
+			true,
+		).Return(virtual.ChangeInfo{}, virtual.StatusOK)
+		rootDirectory.EXPECT().VirtualMknod(
+			gomock.Any(),
+			path.MustNewComponent("B.TXT"),
+			gomock.Any(),
+			virtual.AttributesMaskFileType,
+			gomock.Any(),
+		).DoAndReturn(func(ctx context.Context, name path.Component, createAttributes *virtual.Attributes, requested virtual.AttributesMask, out *virtual.Attributes) (virtual.Leaf, virtual.ChangeInfo, virtual.Status) {
+			require.Equal(t, filesystem.FileTypeSymlink, createAttributes.GetFileType())
+			out.SetFileType(filesystem.FileTypeSymlink)
+			out.SetInodeNumber(702)
+			out.SetPermissions(virtual.PermissionsRead)
+			out.SetLinkCount(1)
+			return symlink, virtual.ChangeInfo{}, virtual.StatusOK
+		})
+
+		reparseBuffer := make([]byte, 1024)
+		used, rerr := winfsp.FillSymlinkReparseBuffer("target.txt", uint32(windowsext.SYMLINK_FLAG_RELATIVE), reparseBuffer)
+		require.NoError(t, rerr)
+		require.NoError(t, fs.SetReparsePoint(ref, handle2, "\\B.TXT", reparseBuffer[:used]))
+
+		// As in the existing SetReparsePoint test, don't Close: the
+		// reparse point replaced the leaf in the directory.
+	})
 }
 
 // There are no unit tests for SetSecurity as that requires WinFSP to be
