@@ -140,13 +140,14 @@ func (x *PlatformQueueSnapshot) GetSizeClassQueues() []*SizeClassQueueSnapshot {
 }
 
 type SizeClassQueueSnapshot struct {
-	state         protoimpl.MessageState        `protogen:"open.v1"`
-	SizeClass     uint32                        `protobuf:"varint,1,opt,name=size_class,json=sizeClass,proto3" json:"size_class,omitempty"`
-	MayBeRemoved  bool                          `protobuf:"varint,2,opt,name=may_be_removed,json=mayBeRemoved,proto3" json:"may_be_removed,omitempty"`
-	Tasks         []*TaskSnapshot               `protobuf:"bytes,3,rep,name=tasks,proto3" json:"tasks,omitempty"`
-	Drains        []*buildqueuestate.DrainState `protobuf:"bytes,4,rep,name=drains,proto3" json:"drains,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state              protoimpl.MessageState        `protogen:"open.v1"`
+	SizeClass          uint32                        `protobuf:"varint,1,opt,name=size_class,json=sizeClass,proto3" json:"size_class,omitempty"`
+	MayBeRemoved       bool                          `protobuf:"varint,2,opt,name=may_be_removed,json=mayBeRemoved,proto3" json:"may_be_removed,omitempty"`
+	Tasks              []*TaskSnapshot               `protobuf:"bytes,3,rep,name=tasks,proto3" json:"tasks,omitempty"`
+	Drains             []*buildqueuestate.DrainState `protobuf:"bytes,4,rep,name=drains,proto3" json:"drains,omitempty"`
+	TerminatingWorkers []*TerminatingWorkerSnapshot  `protobuf:"bytes,5,rep,name=terminating_workers,json=terminatingWorkers,proto3" json:"terminating_workers,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *SizeClassQueueSnapshot) Reset() {
@@ -207,6 +208,57 @@ func (x *SizeClassQueueSnapshot) GetDrains() []*buildqueuestate.DrainState {
 	return nil
 }
 
+func (x *SizeClassQueueSnapshot) GetTerminatingWorkers() []*TerminatingWorkerSnapshot {
+	if x != nil {
+		return x.TerminatingWorkers
+	}
+	return nil
+}
+
+type TerminatingWorkerSnapshot struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	WorkerId      map[string]string      `protobuf:"bytes,1,rep,name=worker_id,json=workerId,proto3" json:"worker_id,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TerminatingWorkerSnapshot) Reset() {
+	*x = TerminatingWorkerSnapshot{}
+	mi := &file_github_com_buildbarn_bb_remote_execution_pkg_proto_schedulerstate_schedulerstate_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TerminatingWorkerSnapshot) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TerminatingWorkerSnapshot) ProtoMessage() {}
+
+func (x *TerminatingWorkerSnapshot) ProtoReflect() protoreflect.Message {
+	mi := &file_github_com_buildbarn_bb_remote_execution_pkg_proto_schedulerstate_schedulerstate_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TerminatingWorkerSnapshot.ProtoReflect.Descriptor instead.
+func (*TerminatingWorkerSnapshot) Descriptor() ([]byte, []int) {
+	return file_github_com_buildbarn_bb_remote_execution_pkg_proto_schedulerstate_schedulerstate_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *TerminatingWorkerSnapshot) GetWorkerId() map[string]string {
+	if x != nil {
+		return x.WorkerId
+	}
+	return nil
+}
+
 type TaskSnapshot struct {
 	state                    protoimpl.MessageState               `protogen:"open.v1"`
 	InstanceName             string                               `protobuf:"bytes,1,opt,name=instance_name,json=instanceName,proto3" json:"instance_name,omitempty"`
@@ -230,7 +282,7 @@ type TaskSnapshot struct {
 
 func (x *TaskSnapshot) Reset() {
 	*x = TaskSnapshot{}
-	mi := &file_github_com_buildbarn_bb_remote_execution_pkg_proto_schedulerstate_schedulerstate_proto_msgTypes[3]
+	mi := &file_github_com_buildbarn_bb_remote_execution_pkg_proto_schedulerstate_schedulerstate_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -242,7 +294,7 @@ func (x *TaskSnapshot) String() string {
 func (*TaskSnapshot) ProtoMessage() {}
 
 func (x *TaskSnapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_github_com_buildbarn_bb_remote_execution_pkg_proto_schedulerstate_schedulerstate_proto_msgTypes[3]
+	mi := &file_github_com_buildbarn_bb_remote_execution_pkg_proto_schedulerstate_schedulerstate_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -255,7 +307,7 @@ func (x *TaskSnapshot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TaskSnapshot.ProtoReflect.Descriptor instead.
 func (*TaskSnapshot) Descriptor() ([]byte, []int) {
-	return file_github_com_buildbarn_bb_remote_execution_pkg_proto_schedulerstate_schedulerstate_proto_rawDescGZIP(), []int{3}
+	return file_github_com_buildbarn_bb_remote_execution_pkg_proto_schedulerstate_schedulerstate_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *TaskSnapshot) GetInstanceName() string {
@@ -375,7 +427,7 @@ type OperationSnapshot struct {
 
 func (x *OperationSnapshot) Reset() {
 	*x = OperationSnapshot{}
-	mi := &file_github_com_buildbarn_bb_remote_execution_pkg_proto_schedulerstate_schedulerstate_proto_msgTypes[4]
+	mi := &file_github_com_buildbarn_bb_remote_execution_pkg_proto_schedulerstate_schedulerstate_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -387,7 +439,7 @@ func (x *OperationSnapshot) String() string {
 func (*OperationSnapshot) ProtoMessage() {}
 
 func (x *OperationSnapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_github_com_buildbarn_bb_remote_execution_pkg_proto_schedulerstate_schedulerstate_proto_msgTypes[4]
+	mi := &file_github_com_buildbarn_bb_remote_execution_pkg_proto_schedulerstate_schedulerstate_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -400,7 +452,7 @@ func (x *OperationSnapshot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OperationSnapshot.ProtoReflect.Descriptor instead.
 func (*OperationSnapshot) Descriptor() ([]byte, []int) {
-	return file_github_com_buildbarn_bb_remote_execution_pkg_proto_schedulerstate_schedulerstate_proto_rawDescGZIP(), []int{4}
+	return file_github_com_buildbarn_bb_remote_execution_pkg_proto_schedulerstate_schedulerstate_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *OperationSnapshot) GetName() string {
@@ -442,13 +494,19 @@ const file_github_com_buildbarn_bb_remote_execution_pkg_proto_schedulerstate_sch
 	"\x15PlatformQueueSnapshot\x120\n" +
 	"\x14instance_name_prefix\x18\x01 \x01(\tR\x12instanceNamePrefix\x12E\n" +
 	"\bplatform\x18\x02 \x01(\v2).build.bazel.remote.execution.v2.PlatformR\bplatform\x12\\\n" +
-	"\x11size_class_queues\x18\x03 \x03(\v20.buildbarn.schedulerstate.SizeClassQueueSnapshotR\x0fsizeClassQueues\"\xda\x01\n" +
+	"\x11size_class_queues\x18\x03 \x03(\v20.buildbarn.schedulerstate.SizeClassQueueSnapshotR\x0fsizeClassQueues\"\xc0\x02\n" +
 	"\x16SizeClassQueueSnapshot\x12\x1d\n" +
 	"\n" +
 	"size_class\x18\x01 \x01(\rR\tsizeClass\x12$\n" +
 	"\x0emay_be_removed\x18\x02 \x01(\bR\fmayBeRemoved\x12<\n" +
 	"\x05tasks\x18\x03 \x03(\v2&.buildbarn.schedulerstate.TaskSnapshotR\x05tasks\x12=\n" +
-	"\x06drains\x18\x04 \x03(\v2%.buildbarn.buildqueuestate.DrainStateR\x06drains\"\xc3\t\n" +
+	"\x06drains\x18\x04 \x03(\v2%.buildbarn.buildqueuestate.DrainStateR\x06drains\x12d\n" +
+	"\x13terminating_workers\x18\x05 \x03(\v23.buildbarn.schedulerstate.TerminatingWorkerSnapshotR\x12terminatingWorkers\"\xb8\x01\n" +
+	"\x19TerminatingWorkerSnapshot\x12^\n" +
+	"\tworker_id\x18\x01 \x03(\v2A.buildbarn.schedulerstate.TerminatingWorkerSnapshot.WorkerIdEntryR\bworkerId\x1a;\n" +
+	"\rWorkerIdEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xc3\t\n" +
 	"\fTaskSnapshot\x12#\n" +
 	"\rinstance_name\x18\x01 \x01(\tR\finstanceName\x12S\n" +
 	"\rdesired_state\x18\x02 \x01(\v2..buildbarn.remoteworker.DesiredState.ExecutingR\fdesiredState\x12\x1b\n" +
@@ -492,45 +550,49 @@ func file_github_com_buildbarn_bb_remote_execution_pkg_proto_schedulerstate_sche
 	return file_github_com_buildbarn_bb_remote_execution_pkg_proto_schedulerstate_schedulerstate_proto_rawDescData
 }
 
-var file_github_com_buildbarn_bb_remote_execution_pkg_proto_schedulerstate_schedulerstate_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
+var file_github_com_buildbarn_bb_remote_execution_pkg_proto_schedulerstate_schedulerstate_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
 var file_github_com_buildbarn_bb_remote_execution_pkg_proto_schedulerstate_schedulerstate_proto_goTypes = []any{
-	(*Snapshot)(nil),                            // 0: buildbarn.schedulerstate.Snapshot
-	(*PlatformQueueSnapshot)(nil),               // 1: buildbarn.schedulerstate.PlatformQueueSnapshot
-	(*SizeClassQueueSnapshot)(nil),              // 2: buildbarn.schedulerstate.SizeClassQueueSnapshot
-	(*TaskSnapshot)(nil),                        // 3: buildbarn.schedulerstate.TaskSnapshot
-	(*OperationSnapshot)(nil),                   // 4: buildbarn.schedulerstate.OperationSnapshot
-	nil,                                         // 5: buildbarn.schedulerstate.TaskSnapshot.ExecutingWorkerIdEntry
-	(*timestamppb.Timestamp)(nil),               // 6: google.protobuf.Timestamp
-	(*v2.Platform)(nil),                         // 7: build.bazel.remote.execution.v2.Platform
-	(*buildqueuestate.DrainState)(nil),          // 8: buildbarn.buildqueuestate.DrainState
-	(*remoteworker.DesiredState_Executing)(nil), // 9: buildbarn.remoteworker.DesiredState.Executing
-	(*durationpb.Duration)(nil),                 // 10: google.protobuf.Duration
-	(v2.ExecutionStage_Value)(0),                // 11: build.bazel.remote.execution.v2.ExecutionStage.Value
-	(*v2.ExecuteResponse)(nil),                  // 12: build.bazel.remote.execution.v2.ExecuteResponse
-	(*anypb.Any)(nil),                           // 13: google.protobuf.Any
+	(*Snapshot)(nil),                   // 0: buildbarn.schedulerstate.Snapshot
+	(*PlatformQueueSnapshot)(nil),      // 1: buildbarn.schedulerstate.PlatformQueueSnapshot
+	(*SizeClassQueueSnapshot)(nil),     // 2: buildbarn.schedulerstate.SizeClassQueueSnapshot
+	(*TerminatingWorkerSnapshot)(nil),  // 3: buildbarn.schedulerstate.TerminatingWorkerSnapshot
+	(*TaskSnapshot)(nil),               // 4: buildbarn.schedulerstate.TaskSnapshot
+	(*OperationSnapshot)(nil),          // 5: buildbarn.schedulerstate.OperationSnapshot
+	nil,                                // 6: buildbarn.schedulerstate.TerminatingWorkerSnapshot.WorkerIdEntry
+	nil,                                // 7: buildbarn.schedulerstate.TaskSnapshot.ExecutingWorkerIdEntry
+	(*timestamppb.Timestamp)(nil),      // 8: google.protobuf.Timestamp
+	(*v2.Platform)(nil),                // 9: build.bazel.remote.execution.v2.Platform
+	(*buildqueuestate.DrainState)(nil), // 10: buildbarn.buildqueuestate.DrainState
+	(*remoteworker.DesiredState_Executing)(nil), // 11: buildbarn.remoteworker.DesiredState.Executing
+	(*durationpb.Duration)(nil),                 // 12: google.protobuf.Duration
+	(v2.ExecutionStage_Value)(0),                // 13: build.bazel.remote.execution.v2.ExecutionStage.Value
+	(*v2.ExecuteResponse)(nil),                  // 14: build.bazel.remote.execution.v2.ExecuteResponse
+	(*anypb.Any)(nil),                           // 15: google.protobuf.Any
 }
 var file_github_com_buildbarn_bb_remote_execution_pkg_proto_schedulerstate_schedulerstate_proto_depIdxs = []int32{
 	1,  // 0: buildbarn.schedulerstate.Snapshot.platform_queues:type_name -> buildbarn.schedulerstate.PlatformQueueSnapshot
-	6,  // 1: buildbarn.schedulerstate.Snapshot.platform_queue_absence_hard_failure_time:type_name -> google.protobuf.Timestamp
-	7,  // 2: buildbarn.schedulerstate.PlatformQueueSnapshot.platform:type_name -> build.bazel.remote.execution.v2.Platform
+	8,  // 1: buildbarn.schedulerstate.Snapshot.platform_queue_absence_hard_failure_time:type_name -> google.protobuf.Timestamp
+	9,  // 2: buildbarn.schedulerstate.PlatformQueueSnapshot.platform:type_name -> build.bazel.remote.execution.v2.Platform
 	2,  // 3: buildbarn.schedulerstate.PlatformQueueSnapshot.size_class_queues:type_name -> buildbarn.schedulerstate.SizeClassQueueSnapshot
-	3,  // 4: buildbarn.schedulerstate.SizeClassQueueSnapshot.tasks:type_name -> buildbarn.schedulerstate.TaskSnapshot
-	8,  // 5: buildbarn.schedulerstate.SizeClassQueueSnapshot.drains:type_name -> buildbarn.buildqueuestate.DrainState
-	9,  // 6: buildbarn.schedulerstate.TaskSnapshot.desired_state:type_name -> buildbarn.remoteworker.DesiredState.Executing
-	6,  // 7: buildbarn.schedulerstate.TaskSnapshot.current_stage_start_time:type_name -> google.protobuf.Timestamp
-	10, // 8: buildbarn.schedulerstate.TaskSnapshot.expected_duration:type_name -> google.protobuf.Duration
-	11, // 9: buildbarn.schedulerstate.TaskSnapshot.stage:type_name -> build.bazel.remote.execution.v2.ExecutionStage.Value
-	5,  // 10: buildbarn.schedulerstate.TaskSnapshot.executing_worker_id:type_name -> buildbarn.schedulerstate.TaskSnapshot.ExecutingWorkerIdEntry
-	12, // 11: buildbarn.schedulerstate.TaskSnapshot.execute_response:type_name -> build.bazel.remote.execution.v2.ExecuteResponse
-	4,  // 12: buildbarn.schedulerstate.TaskSnapshot.operations:type_name -> buildbarn.schedulerstate.OperationSnapshot
-	10, // 13: buildbarn.schedulerstate.TaskSnapshot.fallback_expected_duration:type_name -> google.protobuf.Duration
-	10, // 14: buildbarn.schedulerstate.TaskSnapshot.fallback_execution_timeout:type_name -> google.protobuf.Duration
-	13, // 15: buildbarn.schedulerstate.OperationSnapshot.invocation_ids:type_name -> google.protobuf.Any
-	16, // [16:16] is the sub-list for method output_type
-	16, // [16:16] is the sub-list for method input_type
-	16, // [16:16] is the sub-list for extension type_name
-	16, // [16:16] is the sub-list for extension extendee
-	0,  // [0:16] is the sub-list for field type_name
+	4,  // 4: buildbarn.schedulerstate.SizeClassQueueSnapshot.tasks:type_name -> buildbarn.schedulerstate.TaskSnapshot
+	10, // 5: buildbarn.schedulerstate.SizeClassQueueSnapshot.drains:type_name -> buildbarn.buildqueuestate.DrainState
+	3,  // 6: buildbarn.schedulerstate.SizeClassQueueSnapshot.terminating_workers:type_name -> buildbarn.schedulerstate.TerminatingWorkerSnapshot
+	6,  // 7: buildbarn.schedulerstate.TerminatingWorkerSnapshot.worker_id:type_name -> buildbarn.schedulerstate.TerminatingWorkerSnapshot.WorkerIdEntry
+	11, // 8: buildbarn.schedulerstate.TaskSnapshot.desired_state:type_name -> buildbarn.remoteworker.DesiredState.Executing
+	8,  // 9: buildbarn.schedulerstate.TaskSnapshot.current_stage_start_time:type_name -> google.protobuf.Timestamp
+	12, // 10: buildbarn.schedulerstate.TaskSnapshot.expected_duration:type_name -> google.protobuf.Duration
+	13, // 11: buildbarn.schedulerstate.TaskSnapshot.stage:type_name -> build.bazel.remote.execution.v2.ExecutionStage.Value
+	7,  // 12: buildbarn.schedulerstate.TaskSnapshot.executing_worker_id:type_name -> buildbarn.schedulerstate.TaskSnapshot.ExecutingWorkerIdEntry
+	14, // 13: buildbarn.schedulerstate.TaskSnapshot.execute_response:type_name -> build.bazel.remote.execution.v2.ExecuteResponse
+	5,  // 14: buildbarn.schedulerstate.TaskSnapshot.operations:type_name -> buildbarn.schedulerstate.OperationSnapshot
+	12, // 15: buildbarn.schedulerstate.TaskSnapshot.fallback_expected_duration:type_name -> google.protobuf.Duration
+	12, // 16: buildbarn.schedulerstate.TaskSnapshot.fallback_execution_timeout:type_name -> google.protobuf.Duration
+	15, // 17: buildbarn.schedulerstate.OperationSnapshot.invocation_ids:type_name -> google.protobuf.Any
+	18, // [18:18] is the sub-list for method output_type
+	18, // [18:18] is the sub-list for method input_type
+	18, // [18:18] is the sub-list for extension type_name
+	18, // [18:18] is the sub-list for extension extendee
+	0,  // [0:18] is the sub-list for field type_name
 }
 
 func init() {
@@ -540,14 +602,14 @@ func file_github_com_buildbarn_bb_remote_execution_pkg_proto_schedulerstate_sche
 	if File_github_com_buildbarn_bb_remote_execution_pkg_proto_schedulerstate_schedulerstate_proto != nil {
 		return
 	}
-	file_github_com_buildbarn_bb_remote_execution_pkg_proto_schedulerstate_schedulerstate_proto_msgTypes[3].OneofWrappers = []any{}
+	file_github_com_buildbarn_bb_remote_execution_pkg_proto_schedulerstate_schedulerstate_proto_msgTypes[4].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_github_com_buildbarn_bb_remote_execution_pkg_proto_schedulerstate_schedulerstate_proto_rawDesc), len(file_github_com_buildbarn_bb_remote_execution_pkg_proto_schedulerstate_schedulerstate_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   6,
+			NumMessages:   8,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
