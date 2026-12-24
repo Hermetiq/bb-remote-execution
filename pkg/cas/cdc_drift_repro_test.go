@@ -144,19 +144,26 @@ func (f *staticErrorMappingFetcher) FetchChunkMapping(_ context.Context, _ diges
 }
 
 // trivialRefusingMappingFetcher is a chunk.MappingFetcher that behaves
-// like a gRPC client of bb_storage. If the server's CDC parameters
-// indicate that a blob is stored as a single chunk, the server returns
-// Unimplemented without checking whether the blob exists.
+// like a gRPC client of bb_storage. The server consults the Chunk
+// Mapping Storage for every blob. When the blob is small enough to be
+// stored as a single chunk under the server's current CDC parameters
+// and no mapping is present, the server returns Unimplemented. This
+// models the fixed server behavior that keeps pre-existing mappings
+// reachable after MinChunkSizeBytes is raised (CDC parameter drift).
 type trivialRefusingMappingFetcher struct {
 	chunk.MappingFetcher
 	serverParams *remoteexecution.RepMaxCdcParams
 }
 
 func (f *trivialRefusingMappingFetcher) FetchChunkMapping(ctx context.Context, d digest.Digest) (chunk.Mapping, error) {
-	if bb_cas.IsSingleChunk(f.serverParams, d) {
+	mapping, err := f.MappingFetcher.FetchChunkMapping(ctx, d)
+	if err == nil {
+		return mapping, nil
+	}
+	if bb_cas.IsSingleChunk(f.serverParams, d) && status.Code(err) == codes.NotFound {
 		return chunk.Mapping{}, status.Error(codes.Unimplemented, "This server does not implement trivial GetChunkMappings")
 	}
-	return f.MappingFetcher.FetchChunkMapping(ctx, d)
+	return mapping, err
 }
 
 func makeData(size, seed int) []byte {
@@ -254,7 +261,16 @@ func TestCdcDriftDoesNotBreakReads(t *testing.T) {
 					// round trip byte for byte.
 					fetcher.set(tc.readParams)
 					chunkBytesReader := bb_cas.NewChunkBytesReader(chunkStorage)
-					chunkMappingFetcher := blobstore.NewBlobAccessMappingFetcher(chunkMappingStorage)
+					// Wrap the Chunk Mapping Storage in a fetcher that
+					// models the real bb_storage server: it consults the
+					// CMS for every blob, refusing with Unimplemented only
+					// when a sub-threshold blob has no mapping. This
+					// ensures the drift cases exercise the same server
+					// behavior that readers observe in production.
+					chunkMappingFetcher := &trivialRefusingMappingFetcher{
+						MappingFetcher: blobstore.NewBlobAccessMappingFetcher(chunkMappingStorage),
+						serverParams:   tc.readParams,
+					}
 
 					// GetBytes
 					got, err := bb_cas.GetBytes(ctx, chunkBytesReader, chunkMappingFetcher, tc.readParams, d, int64(len(data))+1)
@@ -421,33 +437,53 @@ func TestCdcFallbackDoesNotMaskNonNotFoundErrors(t *testing.T) {
 // read entry points don't return the Unimplemented error that bb_storage
 // yields for chunk mappings of single chunk blobs. Callers only ask for
 // a blob to be uploaded again if it is reported as NotFound.
+//
+// It also verifies the "MinChunkSizeBytes increased" drift recovery
+// path: a blob written as multiple chunks under small parameters is
+// read back under large parameters. The server (modeled by
+// trivialRefusingMappingFetcher) considers the blob sub-threshold, but
+// because it consults the Chunk Mapping Storage before refusing, the
+// existing mapping is served and the blob stays reachable.
 func TestCdcReadsFromServerRefusingTrivialChunkMappings(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct {
 		name         string
 		clientParams *remoteexecution.RepMaxCdcParams
 		present      bool
+		writeChunked bool
 		wantCode     codes.Code
 	}{
 		{name: "Absent", clientParams: largeParams, wantCode: codes.NotFound},
 		{name: "AbsentWithDrift", clientParams: smallParams, wantCode: codes.NotFound},
 		{name: "PresentWithDrift", clientParams: smallParams, present: true, wantCode: codes.OK},
+		{name: "PresentChunkedWithDrift", clientParams: largeParams, writeChunked: true, wantCode: codes.OK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			data := makeData(5000, 5000)
 			d := computeBlobDigest(t, data)
 			chunkStorage := newInMemoryBlobAccess[*chunk.Chunk]()
+			chunkMappingStorage := newInMemoryBlobAccess[chunk.Mapping]()
 			if tc.present {
 				require.NoError(t, chunkStorage.Put(ctx, d, chunk.NewChunk(append([]byte(nil), data...))))
 			}
+			if tc.writeChunked {
+				// Write the blob as multiple chunks under
+				// smallParams, so the chunks land in the Chunk
+				// Storage and the mapping in the Chunk Mapping
+				// Storage, while the blob digest itself is absent
+				// from the Chunk Storage.
+				require.False(t, bb_cas.IsSingleChunk(smallParams, d), "test assumes a chunked blob")
+				putter := bb_cas.NewReaderPutter(chunkStorage, chunkMappingStorage)
+				require.NoError(t, putter.PutReaderAt(ctx, d, bytes.NewReader(data), smallParams))
+			}
 			chunkBytesReader := bb_cas.NewChunkBytesReader(chunkStorage)
 			chunkMappingFetcher := &trivialRefusingMappingFetcher{
-				MappingFetcher: blobstore.NewBlobAccessMappingFetcher(newInMemoryBlobAccess[chunk.Mapping]()),
+				MappingFetcher: blobstore.NewBlobAccessMappingFetcher(chunkMappingStorage),
 				serverParams:   largeParams,
 			}
 			check := func(name string, got []byte, err error) {
 				require.Equal(t, tc.wantCode, status.Code(err), "%s: %v", name, err)
-				if tc.present {
+				if tc.wantCode == codes.OK {
 					require.Equal(t, data, got, name)
 				}
 			}
