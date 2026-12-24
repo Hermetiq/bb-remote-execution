@@ -25,16 +25,22 @@ func (m *fuseMount) Expose(terminationGroup program.Group, rootDirectory virtual
 	var directoryEntryValidity time.Duration
 	if d := m.configuration.DirectoryEntryValidity; d != nil {
 		if err := d.CheckValid(); err != nil {
-			util.StatusWrap(err, "Failed to parse directory entry validity")
+			return util.StatusWrap(err, "Failed to parse directory entry validity")
 		}
 		directoryEntryValidity = d.AsDuration()
+		if directoryEntryValidity < 0 {
+			return status.Error(codes.InvalidArgument, "Directory entry validity must not be negative")
+		}
 	}
 	var inodeAttributeValidity time.Duration
 	if d := m.configuration.InodeAttributeValidity; d != nil {
 		if err := d.CheckValid(); err != nil {
-			util.StatusWrap(err, "Failed to parse inode attribute validity")
+			return util.StatusWrap(err, "Failed to parse inode attribute validity")
 		}
 		inodeAttributeValidity = d.AsDuration()
+		if inodeAttributeValidity < 0 {
+			return status.Error(codes.InvalidArgument, "Inode attribute validity must not be negative")
+		}
 	}
 
 	authenticator := fuse.AllowAuthenticator

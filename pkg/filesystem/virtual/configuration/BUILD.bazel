@@ -71,6 +71,7 @@ go_test(
     name = "configuration_test",
     srcs = select({
         "@rules_go//go/platform:android": [
+            "fuse_mount_test.go",
             "nfsv4_mount_test.go",
             "nfsv4_serve_test.go",
         ],
@@ -78,11 +79,15 @@ go_test(
             "nfsv4_mount_test.go",
             "nfsv4_serve_test.go",
         ],
+        "@rules_go//go/platform:freebsd": [
+            "fuse_mount_test.go",
+        ],
         "@rules_go//go/platform:ios": [
             "nfsv4_mount_test.go",
             "nfsv4_serve_test.go",
         ],
         "@rules_go//go/platform:linux": [
+            "fuse_mount_test.go",
             "nfsv4_mount_test.go",
             "nfsv4_serve_test.go",
         ],
@@ -103,6 +108,13 @@ go_test(
             "//pkg/proto/configuration/filesystem/virtual",
             "@com_github_buildbarn_go_xdr//pkg/protocols/rpcv2",
             "@com_github_buildbarn_go_xdr//pkg/rpcserver",
+            "@com_github_stretchr_testify//require",
+            "@org_golang_google_grpc//codes",
+            "@org_golang_google_grpc//status",
+            "@org_golang_google_protobuf//types/known/durationpb",
+        ],
+        "@rules_go//go/platform:freebsd": [
+            "//pkg/proto/configuration/filesystem/virtual",
             "@com_github_stretchr_testify//require",
             "@org_golang_google_grpc//codes",
             "@org_golang_google_grpc//status",
