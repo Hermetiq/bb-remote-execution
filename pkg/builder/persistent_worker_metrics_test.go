@@ -130,9 +130,6 @@ func TestPersistentWorkerMetricsFallback(test *testing.T) {
 		"TooManyInputFiles": func(action *remoteexecution.Action, command *remoteexecution.Command, directory *remoteexecution.Directory) {
 			addPersistentExecutorTestFiles(directory, persistentExecutorTestMaximumInputFiles+1)
 		},
-		"NoToolInputs": func(action *remoteexecution.Action, command *remoteexecution.Command, directory *remoteexecution.Directory) {
-			directory.Files[1].NodeProperties = nil
-		},
 		// Ordinary actions should not be counted.
 		"": func(action *remoteexecution.Action, command *remoteexecution.Command, directory *remoteexecution.Directory) {
 			action.Platform = nil

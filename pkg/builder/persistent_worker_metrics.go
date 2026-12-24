@@ -24,7 +24,6 @@ var (
 	persistentWorkerActionsFailedToStart     = persistentWorkerActionsTotal.WithLabelValues("FailedToStart")
 	persistentWorkerActionsUnsupported       = persistentWorkerActionsTotal.WithLabelValues("UnsupportedProtocol")
 	persistentWorkerActionsTooManyInputFiles = persistentWorkerActionsTotal.WithLabelValues("TooManyInputFiles")
-	persistentWorkerActionsNoToolInputs      = persistentWorkerActionsTotal.WithLabelValues("NoToolInputs")
 
 	persistentWorkerProcesses = prometheus.NewGaugeVec(
 		prometheus.GaugeOpts{

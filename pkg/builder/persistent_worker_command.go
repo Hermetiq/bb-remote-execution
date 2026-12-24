@@ -34,6 +34,7 @@ type PersistentWorkerCommand struct {
 	inputs               []*worker_pb.Input
 	inputPaths           map[string]struct{}
 	toolInputPaths       []string
+	createScratch        bool
 }
 
 // NewPersistentWorkerCommand prepares an REv2 command for singleplex execution.
@@ -41,9 +42,13 @@ type PersistentWorkerCommand struct {
 // The caller must resolve the platform. Worker protocols that are not
 // supported cause an error to be returned.
 // Inputs must contain the complete file manifest, keyed by canonical
-// input-root-relative paths, with tool files marked by bazel_tool_input.
-// A nil platform or missing marked tools returns (nil, nil).
+// input-root-relative paths. This entry point is for file-only inputs.
+// A nil platform returns (nil, nil).
 func NewPersistentWorkerCommand(platform *remoteexecution.Platform, command *remoteexecution.Command, digestFunction digest.Function, inputs map[string]*remoteexecution.FileNode, environmentVariables map[string]string) (*PersistentWorkerCommand, error) {
+	return newPersistentWorkerCommand(platform, command, digestFunction, persistentWorkerInputs{files: inputs}, environmentVariables)
+}
+
+func newPersistentWorkerCommand(platform *remoteexecution.Platform, command *remoteexecution.Command, digestFunction digest.Function, inputs persistentWorkerInputs, environmentVariables map[string]string) (*PersistentWorkerCommand, error) {
 	if platform == nil {
 		return nil, nil
 	}
@@ -88,11 +93,11 @@ func NewPersistentWorkerCommand(platform *remoteexecution.Platform, command *rem
 	maps.Copy(prepared.EnvironmentVariables, environmentVariables)
 
 	toolDirectory := &remoteexecution.Directory{}
-	for _, inputPath := range slices.Sorted(maps.Keys(inputs)) {
+	for _, inputPath := range slices.Sorted(maps.Keys(inputs.files)) {
 		if !validPersistentWorkerInputPath(inputPath) {
 			return nil, status.Errorf(codes.InvalidArgument, "Invalid input path %q", inputPath)
 		}
-		file := inputs[inputPath]
+		file := inputs.files[inputPath]
 		if _, err := digestFunction.NewDigestFromProto(file.GetDigest()); err != nil {
 			return nil, util.StatusWrapf(err, "Invalid digest for input %q", inputPath)
 		}
@@ -115,10 +120,29 @@ func NewPersistentWorkerCommand(platform *remoteexecution.Platform, command *rem
 			}
 		}
 	}
-	if len(toolDirectory.Files) == 0 {
-		return nil, nil
-	}
+	if len(prepared.toolInputPaths) == 0 {
+		// Buck2 hashes regular tool files, but skips symlinks. A link
+		// can select a different compiler or plugin at startup even
+		// when all regular files are identical.
+		for _, name := range slices.Sorted(maps.Keys(inputs.symlinks)) {
+			toolDirectory.Symlinks = append(toolDirectory.Symlinks, &remoteexecution.SymlinkNode{
+				Name: name, Target: inputs.symlinks[name],
+			})
+		}
 
+		// A process has a fixed environment. Give it a stable directory
+		// in the input root, recreated for every request. If the name is
+		// already in use, retain the action's own path in the key.
+		workingRoot, _, _ := strings.Cut(workingDirectory, "/")
+		if _, ok := prepared.EnvironmentVariables["BUCK_SCRATCH_PATH"]; ok && !inputs.scratchPathOccupied && workingRoot != persistentWorkerScratchDirectoryComponent.String() {
+			scratchPath := persistentWorkerScratchDirectoryComponent.String()
+			if workingDirectory != "" {
+				scratchPath = strings.Repeat("../", strings.Count(workingDirectory, "/")+1) + scratchPath
+			}
+			prepared.EnvironmentVariables["BUCK_SCRATCH_PATH"] = scratchPath
+			prepared.createScratch = true
+		}
+	}
 	compatibilityKey, err := computePersistentWorkerCompatibilityKey(prepared, platform, digestFunction, toolDirectory)
 	if err != nil {
 		return nil, err

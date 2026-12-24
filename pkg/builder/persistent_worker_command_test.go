@@ -63,7 +63,7 @@ func TestPersistentWorkerCommandValidation(t *testing.T) {
 		{name: "NilPlatform", modify: func(action *remoteexecution.Action, command *remoteexecution.Command, inputs map[string]*remoteexecution.FileNode) {
 			action.Platform = nil
 		}},
-		{name: "NoMarkedTools", modify: func(action *remoteexecution.Action, command *remoteexecution.Command, inputs map[string]*remoteexecution.FileNode) {
+		{name: "NoMarkedTools", eligible: true, modify: func(action *remoteexecution.Action, command *remoteexecution.Command, inputs map[string]*remoteexecution.FileNode) {
 			inputs["compiler"].NodeProperties = nil
 		}},
 		{name: "JSON", eligible: true, modify: func(action *remoteexecution.Action, command *remoteexecution.Command, inputs map[string]*remoteexecution.FileNode) {
@@ -169,6 +169,11 @@ func TestPersistentWorkerCommandCompatibility(t *testing.T) {
 		}},
 		{name: "Environment", modify: func(action *remoteexecution.Action, command *remoteexecution.Command, inputs map[string]*remoteexecution.FileNode) {
 			command.EnvironmentVariables[0].Value = "/other/bin"
+		}},
+		{name: "MarkedToolBuckScratchPath", modify: func(action *remoteexecution.Action, command *remoteexecution.Command, inputs map[string]*remoteexecution.FileNode) {
+			command.EnvironmentVariables = append(command.EnvironmentVariables, &remoteexecution.Command_EnvironmentVariable{
+				Name: "BUCK_SCRATCH_PATH", Value: "buck-out/v2/tmp/root/__target__/javac",
+			})
 		}},
 		{name: "WorkingDirectory", modify: func(action *remoteexecution.Action, command *remoteexecution.Command, inputs map[string]*remoteexecution.FileNode) {
 			command.WorkingDirectory = "subdirectory"
