@@ -15,7 +15,7 @@ import (
 )
 
 // TestFUSEMountExpose_ValidityDurationValidation verifies that
-// (*fuseMount).Expose rejects non-positive directory entry and inode
+// (*fuseMount).Expose rejects negative directory entry and inode
 // attribute validity durations with codes.InvalidArgument at startup,
 // instead of letting them reach NewDefaultAttributesInjectingRawFileSystem
 // where they would be cast to unsigned FUSE protocol fields and wrap to
@@ -35,18 +35,6 @@ func TestFUSEMountExpose_ValidityDurationValidation(t *testing.T) {
 		wantMessage string
 	}{
 		{
-			// The bug: a zero directory entry validity is
-			// indistinguishable from "unset" after conversion
-			// to time.Duration, but was explicitly set in the
-			// configuration. More critically, a negative value
-			// wraps to a huge unsigned value.
-			description: "zero directory entry validity",
-			entry:       durationpb.New(0),
-			attr:        durationpb.New(300 * time.Second),
-			wantCode:    codes.InvalidArgument,
-			wantMessage: "Directory entry validity must be greater than zero",
-		},
-		{
 			// A negative directory entry validity wraps to
 			// ~1.8e19 seconds when cast to uint64, which the
 			// kernel clamps to an effectively eternal cache.
@@ -54,16 +42,7 @@ func TestFUSEMountExpose_ValidityDurationValidation(t *testing.T) {
 			entry:       durationpb.New(-300 * time.Second),
 			attr:        durationpb.New(300 * time.Second),
 			wantCode:    codes.InvalidArgument,
-			wantMessage: "Directory entry validity must be greater than zero",
-		},
-		{
-			// Same bug for inode attribute validity: a zero
-			// value should be rejected.
-			description: "zero inode attribute validity",
-			entry:       durationpb.New(300 * time.Second),
-			attr:        durationpb.New(0),
-			wantCode:    codes.InvalidArgument,
-			wantMessage: "Inode attribute validity must be greater than zero",
+			wantMessage: "Directory entry validity must not be negative",
 		},
 		{
 			// A negative inode attribute validity wraps to a
@@ -72,7 +51,7 @@ func TestFUSEMountExpose_ValidityDurationValidation(t *testing.T) {
 			entry:       durationpb.New(300 * time.Second),
 			attr:        durationpb.New(-300 * time.Second),
 			wantCode:    codes.InvalidArgument,
-			wantMessage: "Inode attribute validity must be greater than zero",
+			wantMessage: "Inode attribute validity must not be negative",
 		},
 		{
 			// Regression: a malformed (sign-mismatched)
@@ -130,6 +109,20 @@ func TestFUSEMountExpose_PositiveValidityPassesValidation(t *testing.T) {
 	require.Error(t, err, "Expose must fail on the invalid mount method")
 	require.NotContains(t, err.Error(), "validity", "positive validity durations must not be rejected by validity-duration validation")
 	require.ErrorContains(t, err, "Invalid mount method")
+}
+
+// TestFUSEMountExpose_ZeroValidityPassesValidation confirms that validity
+// durations that are explicitly set to zero are accepted. Like leaving them
+// unset, this prevents the kernel from caching any data.
+func TestFUSEMountExpose_ZeroValidityPassesValidation(t *testing.T) {
+	m := &fuseMount{
+		configuration: &pb.FUSEMountConfiguration{
+			DirectoryEntryValidity: durationpb.New(0),
+			InodeAttributeValidity: durationpb.New(0),
+			MountMethod:            pb.FUSEMountConfiguration_MountMethod(999),
+		},
+	}
+	require.ErrorContains(t, m.Expose(nil, nil), "Invalid mount method")
 }
 
 // TestFUSEMountExpose_NilValidityPassesValidation confirms that unset

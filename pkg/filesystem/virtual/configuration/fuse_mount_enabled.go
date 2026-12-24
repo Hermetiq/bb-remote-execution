@@ -28,8 +28,8 @@ func (m *fuseMount) Expose(terminationGroup program.Group, rootDirectory virtual
 			return util.StatusWrap(err, "Failed to parse directory entry validity")
 		}
 		directoryEntryValidity = d.AsDuration()
-		if directoryEntryValidity <= 0 {
-			return status.Error(codes.InvalidArgument, "Directory entry validity must be greater than zero")
+		if directoryEntryValidity < 0 {
+			return status.Error(codes.InvalidArgument, "Directory entry validity must not be negative")
 		}
 	}
 	var inodeAttributeValidity time.Duration
@@ -38,8 +38,8 @@ func (m *fuseMount) Expose(terminationGroup program.Group, rootDirectory virtual
 			return util.StatusWrap(err, "Failed to parse inode attribute validity")
 		}
 		inodeAttributeValidity = d.AsDuration()
-		if inodeAttributeValidity <= 0 {
-			return status.Error(codes.InvalidArgument, "Inode attribute validity must be greater than zero")
+		if inodeAttributeValidity < 0 {
+			return status.Error(codes.InvalidArgument, "Inode attribute validity must not be negative")
 		}
 	}
 
