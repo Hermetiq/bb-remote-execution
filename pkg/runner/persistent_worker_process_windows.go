@@ -13,9 +13,9 @@ import (
 // be placed in a job object.
 func configurePersistentWorkerCommand(command *exec.Cmd) {}
 
-func waitForPersistentWorkerChildren(process *os.Process) {}
+func waitForPersistentWorkerChildren(process *os.Process, escapedProcessIDs []int) {}
 
-func killPersistentWorkerProcess(process *os.Process) error {
+func killPersistentWorkerProcess(process *os.Process) ([]int, error) {
 	const stillActiveExitCode = 259
 	var killError error
 	if err := process.WithHandle(func(handle uintptr) {
@@ -31,7 +31,7 @@ func killPersistentWorkerProcess(process *os.Process) error {
 		}
 		killError = os.NewSyscallError("TerminateProcess", err)
 	}); err != nil {
-		return os.ErrProcessDone
+		return nil, os.ErrProcessDone
 	}
-	return killError
+	return nil, killError
 }

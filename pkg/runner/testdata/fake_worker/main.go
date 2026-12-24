@@ -30,10 +30,14 @@ func main() {
 	mode := flag.String("mode", "echo", "Fake worker behavior")
 	persistent := flag.Bool("persistent_worker", false, "Use the persistent worker protocol")
 	wrap := flag.Bool("wrap", false, "Run the worker as a child process, like launcher scripts do")
+	escape := flag.Bool("escape", false, "Run the child process in a new session, simulating a daemonized process")
 	flag.Parse()
 	if *wrap {
 		command := exec.Command(os.Args[0], "--mode="+*mode, fmt.Sprintf("--persistent_worker=%t", *persistent))
 		command.Stdin, command.Stdout, command.Stderr = os.Stdin, os.Stdout, os.Stderr
+		if *escape {
+			escapeProcessGroup(command)
+		}
 		if err := command.Start(); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)

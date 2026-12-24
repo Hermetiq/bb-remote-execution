@@ -10,6 +10,7 @@ import (
 
 	"github.com/buildbarn/bb-remote-execution/pkg/proto/resourceusage"
 
+	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/types/known/durationpb"
 )
 
@@ -18,11 +19,12 @@ import (
 const processClockTick = time.Second / 100
 
 type persistentWorkerProcessStat struct {
-	processGroupID int64
-	minorFaults    int64
-	majorFaults    int64
-	userTime       int64
-	systemTime     int64
+	processGroupID  int64
+	parentProcessID int64
+	minorFaults     int64
+	majorFaults     int64
+	userTime        int64
+	systemTime      int64
 }
 
 // parsePersistentWorkerProcessStat extracts the process group ID, page
@@ -58,6 +60,7 @@ func parsePersistentWorkerProcessStat(contents []byte) (*persistentWorkerProcess
 		indices     []int
 	}{
 		{&stat.processGroupID, []int{5}},
+		{&stat.parentProcessID, []int{4}},
 		{&stat.minorFaults, []int{10, 11}},
 		{&stat.majorFaults, []int{12, 13}},
 		{&stat.userTime, []int{14, 16}},
@@ -72,22 +75,20 @@ func parsePersistentWorkerProcessStat(contents []byte) (*persistentWorkerProcess
 	return &stat, nil
 }
 
-// readPersistentWorkerProcessGroup returns the state of all processes of a
-// persistent worker, keyed by process ID. Workers run in a process group of
-// their own, whose ID is equal to the process ID of the worker. The other
-// processes are children that it has started (e.g., the JVM that is started
-// by a wrapper script).
-func readPersistentWorkerProcessGroup(processGroupID int) (map[int]*persistentWorkerProcessStat, error) {
+// readAllProcessStats reads the stats of all processes in /proc, keyed by
+// process ID. Processes that can't be read (e.g., because they exited) are
+// omitted.
+func readAllProcessStats() map[int]*persistentWorkerProcessStat {
 	proc, err := os.Open("/proc")
 	if err != nil {
-		return nil, err
+		return nil
 	}
 	names, err := proc.Readdirnames(-1)
 	proc.Close()
 	if err != nil {
-		return nil, err
+		return nil
 	}
-	processes := map[int]*persistentWorkerProcessStat{}
+	allProcesses := map[int]*persistentWorkerProcessStat{}
 	for _, name := range names {
 		processID, err := strconv.Atoi(name)
 		if err != nil {
@@ -99,10 +100,71 @@ func readPersistentWorkerProcessGroup(processGroupID int) (map[int]*persistentWo
 		if err != nil {
 			continue
 		}
-		if stat, err := parsePersistentWorkerProcessStat(contents); err == nil && stat.processGroupID == int64(processGroupID) {
-			processes[processID] = stat
+		if stat, err := parsePersistentWorkerProcessStat(contents); err == nil {
+			allProcesses[processID] = stat
 		}
 	}
+	return allProcesses
+}
+
+// findPersistentWorkerProcesses returns the stats of all processes that
+// belong to a persistent worker, keyed by process ID. Workers run in a
+// process group of their own, whose ID is equal to the process ID of the
+// worker. The other processes are children that it has started (e.g., the
+// JVM that is started by a wrapper script).
+//
+// Processes are matched in two ways. Processes that stay in the worker's
+// process group are matched by their process group ID. Processes that
+// leave the group (e.g., by calling setsid() or setpgid(), as daemonizing
+// helper processes do) are matched by walking the parent process ID
+// lineage, so that their resource usage is still accounted for and they
+// are still killed during cleanup.
+func findPersistentWorkerProcesses(allProcesses map[int]*persistentWorkerProcessStat, processGroupID int) map[int]*persistentWorkerProcessStat {
+	// Build a parent-to-children mapping for efficient lineage walking.
+	childrenOf := map[int][]int{}
+	for processID, stat := range allProcesses {
+		childrenOf[int(stat.parentProcessID)] = append(childrenOf[int(stat.parentProcessID)], processID)
+	}
+
+	processes := map[int]*persistentWorkerProcessStat{}
+	var queue []int
+	// Seed with processes in the worker's process group. This includes
+	// the worker itself and children that stayed in the group, even if
+	// their parent already exited and they were reparented to init.
+	for processID, stat := range allProcesses {
+		if stat.processGroupID == int64(processGroupID) {
+			processes[processID] = stat
+			queue = append(queue, processID)
+		}
+	}
+	// Expand to include descendants that left the group. Their parent
+	// must be a process that is already in the set, which means they
+	// are descendants of the worker that escaped via setsid()/setpgid().
+	for len(queue) > 0 {
+		parentID := queue[0]
+		queue = queue[1:]
+		for _, childID := range childrenOf[parentID] {
+			if _, ok := processes[childID]; !ok {
+				processes[childID] = allProcesses[childID]
+				queue = append(queue, childID)
+			}
+		}
+	}
+	return processes
+}
+
+// readPersistentWorkerProcessGroup returns the state of all processes of a
+// persistent worker, keyed by process ID. Workers run in a process group of
+// their own, whose ID is equal to the process ID of the worker. The other
+// processes are children that it has started (e.g., the JVM that is started
+// by a wrapper script). Processes that left the group via setsid()/
+// setpgid() are found by walking the parent process ID lineage.
+func readPersistentWorkerProcessGroup(processGroupID int) (map[int]*persistentWorkerProcessStat, error) {
+	allProcesses := readAllProcessStats()
+	if allProcesses == nil {
+		return nil, fmt.Errorf("failed to read /proc")
+	}
+	processes := findPersistentWorkerProcesses(allProcesses, processGroupID)
 	if len(processes) == 0 {
 		return nil, fmt.Errorf("no processes found in process group %d", processGroupID)
 	}
@@ -202,4 +264,24 @@ func measurePersistentWorkerResourceUsage(processID int) func() (*resourceusage.
 		}
 		return usage, memorySizeBytes
 	}
+}
+
+// killPersistentWorkerDescendants sends SIGKILL to processes that are
+// descendants of the worker but have left its process group (e.g., by
+// calling setsid() or setpgid()). It is called before the process group
+// is killed, so that the worker's process tree is still intact and
+// descendants can be found by their parent process IDs. The process IDs of
+// the descendants are returned.
+func killPersistentWorkerDescendants(processID int) []int {
+	var escapedProcessIDs []int
+	for pid, stat := range findPersistentWorkerProcesses(readAllProcessStats(), processID) {
+		// Skip processes in the worker's process group, as they are
+		// killed by the group kill.
+		if stat.processGroupID == int64(processID) {
+			continue
+		}
+		unix.Kill(pid, unix.SIGKILL)
+		escapedProcessIDs = append(escapedProcessIDs, pid)
+	}
+	return escapedProcessIDs
 }

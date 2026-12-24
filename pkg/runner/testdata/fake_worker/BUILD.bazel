@@ -8,6 +8,8 @@ go_binary(
     srcs = [
         "cpu_time_unix.go",
         "cpu_time_windows.go",
+        "escape_unix.go",
+        "escape_windows.go",
         "main.go",
     ],
     visibility = [
