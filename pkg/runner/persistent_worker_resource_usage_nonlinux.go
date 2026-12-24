@@ -13,8 +13,4 @@ func measurePersistentWorkerResourceUsage(processID int) func() (*resourceusage.
 
 // killPersistentWorkerDescendants is a no-op on non-Linux, as /proc is not
 // available for walking the parent process ID lineage.
-func killPersistentWorkerDescendants(processID int) {}
-
-// persistentWorkerHasRunningDescendants returns false on non-Linux, as /proc
-// is not available for walking the parent process ID lineage.
-func persistentWorkerHasRunningDescendants(processID int) bool { return false }
+func killPersistentWorkerDescendants(processID int) []int { return nil }

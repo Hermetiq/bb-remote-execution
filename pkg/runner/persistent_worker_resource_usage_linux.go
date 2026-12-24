@@ -270,40 +270,18 @@ func measurePersistentWorkerResourceUsage(processID int) func() (*resourceusage.
 // descendants of the worker but have left its process group (e.g., by
 // calling setsid() or setpgid()). It is called before the process group
 // is killed, so that the worker's process tree is still intact and
-// descendants can be found by their parent process IDs.
-func killPersistentWorkerDescendants(processID int) {
-	allProcesses := readAllProcessStats()
-	if allProcesses == nil {
-		return
-	}
-	processes := findPersistentWorkerProcesses(allProcesses, processID)
-	for pid, stat := range processes {
+// descendants can be found by their parent process IDs. The process IDs of
+// the descendants are returned.
+func killPersistentWorkerDescendants(processID int) []int {
+	var escapedProcessIDs []int
+	for pid, stat := range findPersistentWorkerProcesses(readAllProcessStats(), processID) {
 		// Skip processes in the worker's process group, as they are
 		// killed by the group kill.
 		if stat.processGroupID == int64(processID) {
 			continue
 		}
 		unix.Kill(pid, unix.SIGKILL)
+		escapedProcessIDs = append(escapedProcessIDs, pid)
 	}
-}
-
-// persistentWorkerHasRunningDescendants returns whether any processes that
-// are descendants of the worker but have left its process group are still
-// running. It is used by waitForPersistentWorkerChildren to also wait for
-// escaped descendants to be reaped, not just the process group.
-func persistentWorkerHasRunningDescendants(processID int) bool {
-	allProcesses := readAllProcessStats()
-	if allProcesses == nil {
-		return false
-	}
-	processes := findPersistentWorkerProcesses(allProcesses, processID)
-	for pid, stat := range processes {
-		if stat.processGroupID == int64(processID) {
-			continue
-		}
-		if unix.Kill(pid, 0) == nil {
-			return true
-		}
-	}
-	return false
+	return escapedProcessIDs
 }

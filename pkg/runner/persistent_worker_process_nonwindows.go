@@ -37,36 +37,33 @@ func configurePersistentWorkerCommand(command *exec.Cmd) {
 // it has started. It may be called after the worker has been reaped, as its
 // children may still be running. Process IDs are not reused while a process
 // group with the same ID exists.
-func killPersistentWorkerProcess(process *os.Process) error {
+//
+// The process IDs of children that left the process group are returned. As
+// these are reparented once the worker exits, they can no longer be found by
+// the time they are waited for.
+func killPersistentWorkerProcess(process *os.Process) ([]int, error) {
 	// Kill descendants that left the worker's process group (e.g., by
 	// calling setsid()) before the group kill, while the worker's
 	// process tree is still intact and they can be found by their parent
-	// process IDs. Ignore errors, as ESRCH indicates that nothing is
-	// running anymore.
-	killPersistentWorkerDescendants(process.Pid)
+	// process IDs.
+	escapedProcessIDs := killPersistentWorkerDescendants(process.Pid)
 	// Ignore errors. ESRCH indicates that nothing is running anymore. On
 	// macOS, EPERM is returned if all processes in the group are already
 	// exiting. If the worker itself can't be killed, this is reported below.
 	unix.Kill(-process.Pid, unix.SIGKILL)
-	return process.Kill()
+	return escapedProcessIDs, process.Kill()
 }
 
 // waitForPersistentWorkerChildren waits for children of a worker that has
 // been killed and reaped, so that they no longer access its files. Any error
 // other than ESRCH indicates that the process group still exists. Notably, on
 // macOS EPERM is returned while the last processes in the group are exiting.
-// Descendants that left the process group are also waited for on Linux.
-func waitForPersistentWorkerChildren(process *os.Process) {
+// Children that left the process group are waited for individually.
+func waitForPersistentWorkerChildren(process *os.Process, escapedProcessIDs []int) {
 	deadline := time.Now().Add(maximumProcessGroupExitDelay)
-	for delay := time.Millisecond; ; delay = min(2*delay, 50*time.Millisecond) {
-		groupGone := unix.Kill(-process.Pid, 0) == unix.ESRCH
-		descendantsGone := !persistentWorkerHasRunningDescendants(process.Pid)
-		if groupGone && descendantsGone {
-			return
+	for _, processID := range append([]int{-process.Pid}, escapedProcessIDs...) {
+		for delay := time.Millisecond; unix.Kill(processID, 0) != unix.ESRCH && time.Now().Before(deadline); delay = min(2*delay, 50*time.Millisecond) {
+			time.Sleep(delay)
 		}
-		if !time.Now().Before(deadline) {
-			return
-		}
-		time.Sleep(delay)
 	}
 }

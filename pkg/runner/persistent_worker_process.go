@@ -19,8 +19,11 @@ type PersistentWorkerProcess struct {
 	executionLock sync.Mutex
 	stopOnce      sync.Once
 	stopError     error
-	waitError     error
-	done          chan struct{}
+	// Processes started by the worker that left its process group, and
+	// were killed by stop().
+	escapedProcessIDs []int
+	waitError         error
+	done              chan struct{}
 }
 
 // ErrWorkerExitedBeforeRequest is returned by Execute when no part of the
@@ -72,7 +75,7 @@ func StartPersistentWorkerProcess(command *exec.Cmd, adapterFactory PersistentWo
 	go func() {
 		process.waitError = command.Wait()
 		process.stop()
-		waitForPersistentWorkerChildren(command.Process)
+		waitForPersistentWorkerChildren(command.Process, process.escapedProcessIDs)
 		close(process.done)
 	}()
 	return process, nil
@@ -131,7 +134,9 @@ func (process *PersistentWorkerProcess) stop() {
 	process.stopOnce.Do(func() {
 		process.stdin.Close()
 		process.stdout.Close()
-		if err := killPersistentWorkerProcess(process.command.Process); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		var err error
+		process.escapedProcessIDs, err = killPersistentWorkerProcess(process.command.Process)
+		if err != nil && !errors.Is(err, os.ErrProcessDone) {
 			process.stopError = err
 		}
 	})
