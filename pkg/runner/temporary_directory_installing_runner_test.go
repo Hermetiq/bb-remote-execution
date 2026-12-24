@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/buildbarn/bb-remote-execution/internal/mock"
 	runner_pb "github.com/buildbarn/bb-remote-execution/pkg/proto/runner"
@@ -237,6 +238,56 @@ func TestTemporaryDirectoryInstallingRunnerRun(t *testing.T) {
 		wg.Wait()
 		require.NoError(t, firstErr)
 		require.Equal(t, int64(1), firstResponse.ExitCode)
+	})
+
+	t.Run("WaitsForCanceledRun", func(t *testing.T) {
+		// If a worker cancels an action (e.g., because it timed
+		// out), it may send the next one before the process of the
+		// former has terminated. The next action should wait for
+		// that to happen, as opposed to being rejected.
+		baseRunner := mock.NewMockRunnerServer(ctrl)
+		tmpInstaller := mock.NewMockTemporaryDirectoryInstallerClient(ctrl)
+		r := runner.NewTemporaryDirectoryInstallingRunner(baseRunner, tmpInstaller)
+
+		ctxA := newAuthenticationContext(ctx, "tenant-a")
+		ctxCanceled, cancel := context.WithCancel(ctxA)
+		firstRunInBase := make(chan struct{})
+		firstRunProceed := make(chan struct{})
+		tmpInstaller.EXPECT().InstallTemporaryDirectory(gomock.Any(), gomock.Any()).Return(&emptypb.Empty{}, nil).Times(2)
+		firstRun := baseRunner.EXPECT().Run(ctxCanceled, gomock.Any()).DoAndReturn(func(ctx context.Context, request *runner_pb.RunRequest) (*runner_pb.RunResponse, error) {
+			close(firstRunInBase)
+			<-firstRunProceed
+			return nil, status.Error(codes.Canceled, "Canceled")
+		})
+		baseRunner.EXPECT().Run(ctxA, gomock.Any()).Return(response, nil).After(firstRun)
+
+		firstErr := make(chan error, 1)
+		go func() {
+			_, err := r.Run(ctxCanceled, request)
+			firstErr <- err
+		}()
+		<-firstRunInBase
+		cancel()
+
+		// Waiting should be interruptible.
+		ctxExpired, cancelExpired := context.WithTimeout(ctxA, 10*time.Millisecond)
+		defer cancelExpired()
+		_, err := r.Run(ctxExpired, request)
+		require.Equal(t, codes.DeadlineExceeded, status.Code(err))
+
+		secondErr := make(chan error, 1)
+		go func() {
+			_, err := r.Run(ctxA, request)
+			secondErr <- err
+		}()
+		select {
+		case err := <-secondErr:
+			t.Fatalf("Second run did not wait for the first one: %v", err)
+		case <-time.After(50 * time.Millisecond):
+		}
+		close(firstRunProceed)
+		testutil.RequireEqualStatus(t, status.Error(codes.Canceled, "Canceled"), <-firstErr)
+		require.NoError(t, <-secondErr)
 	})
 
 	t.Run("SequentialSameIdentityAllowed", func(t *testing.T) {

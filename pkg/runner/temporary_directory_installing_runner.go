@@ -15,12 +15,18 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 )
 
+// temporaryDirectoryRun is a call to Run() that is in progress.
+type temporaryDirectoryRun struct {
+	ctx  context.Context
+	done chan struct{}
+}
+
 type temporaryDirectoryInstallingRunner struct {
 	base         runner_pb.RunnerServer
 	tmpInstaller tmp_installer.TemporaryDirectoryInstallerClient
 
-	lock               sync.Mutex
-	inFlightIdentities map[string]struct{}
+	lock sync.Mutex
+	runs map[string]*temporaryDirectoryRun
 }
 
 // NewTemporaryDirectoryInstallingRunner creates a Runner that calls
@@ -42,9 +48,9 @@ type temporaryDirectoryInstallingRunner struct {
 // keep concurrency set to one.
 func NewTemporaryDirectoryInstallingRunner(base runner_pb.RunnerServer, tmpInstaller tmp_installer.TemporaryDirectoryInstallerClient) runner_pb.RunnerServer {
 	return &temporaryDirectoryInstallingRunner{
-		base:               base,
-		tmpInstaller:       tmpInstaller,
-		inFlightIdentities: map[string]struct{}{},
+		base:         base,
+		tmpInstaller: tmpInstaller,
+		runs:         map[string]*temporaryDirectoryRun{},
 	}
 }
 
@@ -67,18 +73,35 @@ func (r *temporaryDirectoryInstallingRunner) Run(ctx context.Context, request *r
 	// action's /tmp target mid-run, leaking temporary files across
 	// actions. Reject the overlapping Run instead of corrupting
 	// silently.
+	//
+	// A worker may send the next request before the process of one that
+	// it canceled has terminated. Wait for those, as they are not caused
+	// by running actions concurrently.
 	identityKey := temporaryDirectoryInstallerIdentityKey(ctx)
-	r.lock.Lock()
-	if _, ok := r.inFlightIdentities[identityKey]; ok {
+	run := &temporaryDirectoryRun{ctx: ctx, done: make(chan struct{})}
+	for {
+		r.lock.Lock()
+		previousRun, ok := r.runs[identityKey]
+		if !ok {
+			r.runs[identityKey] = run
+			r.lock.Unlock()
+			break
+		}
 		r.lock.Unlock()
-		return nil, status.Error(codes.ResourceExhausted, "Temporary directory installer does not support concurrent actions for the same identity")
+		if previousRun.ctx.Err() == nil {
+			return nil, status.Error(codes.ResourceExhausted, "Temporary directory installer does not support concurrent actions for the same identity")
+		}
+		select {
+		case <-previousRun.done:
+		case <-ctx.Done():
+			return nil, util.StatusFromContext(ctx)
+		}
 	}
-	r.inFlightIdentities[identityKey] = struct{}{}
-	r.lock.Unlock()
 	defer func() {
 		r.lock.Lock()
-		delete(r.inFlightIdentities, identityKey)
+		delete(r.runs, identityKey)
 		r.lock.Unlock()
+		close(run.done)
 	}()
 
 	if _, err := r.tmpInstaller.InstallTemporaryDirectory(ctx, &tmp_installer.InstallTemporaryDirectoryRequest{
