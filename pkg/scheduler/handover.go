@@ -31,6 +31,14 @@ const (
 	// instead of duplicating a magic number that can silently drift.
 	handoverTransferLeadershipTimeout = 10 * time.Second
 
+	// handoverResolveTimeout bounds how long the leader may take to
+	// determine the outcome of a failed TransferLeadership CAS.
+	handoverResolveTimeout = 5 * time.Second
+
+	// handoverResolveInterval is the delay between the candidate's reads
+	// of the Lease while the leader's CAS may still be in progress.
+	handoverResolveInterval = 500 * time.Millisecond
+
 	// handoverRequestInterval limits how often a shutting down leader
 	// asks the coordinator for a successor.
 	handoverRequestInterval = time.Second
@@ -191,7 +199,7 @@ func (s *HandoverServer) TakeOver(stream schedulerhandover.Handover_TakeOverServ
 		})
 		cancel()
 		if transferErr != nil {
-			resolveCtx, resolveCancel := context.WithTimeout(context.WithoutCancel(stream.Context()), 5*time.Second)
+			resolveCtx, resolveCancel := context.WithTimeout(context.WithoutCancel(stream.Context()), handoverResolveTimeout)
 			current, resolveErr := s.coordinatorClient.GetLeadership(resolveCtx, &coordinator.GetLeadershipRequest{FencePendingTransfer: true})
 			resolveCancel()
 			if resolveErr == nil && current.GetLeader().GetLeaderId() == candidate.GetLeaderId() && current.GetLeaseEpoch() > beginMsg.GetBegin().GetExpectedEpoch() {
@@ -266,6 +274,40 @@ func sendSnapshotAndAwaitRestore(stream schedulerhandover.Handover_TakeOverServe
 		return status.Errorf(codes.Aborted, "Candidate failed to restore snapshot: %s", ack.GetError())
 	}
 	return nil
+}
+
+// awaitLeadershipTransfer is called by the candidate if it restored the
+// snapshot, but lost its connection to the leader before learning whether
+// leadership was transferred.
+//
+// The leader's CAS is not canceled when the connection is lost, so the Lease
+// still naming the old leader doesn't mean that the transfer failed. If the
+// candidate were to exit at that point, leadership could subsequently be
+// transferred to it. Keep reading the Lease until the leader must have
+// determined the outcome.
+//
+// FencePendingTransfer can't be used to resolve this sooner. Only the
+// coordinator of the Lease's holder is able to invalidate a transfer.
+func awaitLeadershipTransfer(ctx context.Context, coordinatorClient coordinator.CoordinatorClient, selfLeaderID string, leaseEpoch uint64) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), handoverTransferLeadershipTimeout+handoverResolveTimeout)
+	defer cancel()
+	for {
+		current, err := coordinatorClient.GetLeadership(ctx, &coordinator.GetLeadershipRequest{})
+		if err == nil && current.GetLeaseEpoch() > leaseEpoch {
+			if leaderID := current.GetLeader().GetLeaderId(); leaderID != selfLeaderID {
+				return status.Errorf(codes.Aborted, "Leadership was transferred to %#v", leaderID)
+			}
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			if err == nil {
+				err = status.Error(codes.DeadlineExceeded, "Leadership was not transferred")
+			}
+			return err
+		case <-time.After(handoverResolveInterval):
+		}
+	}
 }
 
 // ExecuteTakeOver connects from candidate N to current leader O,
@@ -388,11 +430,8 @@ func ExecuteTakeOver(
 			}
 			return status.Errorf(codes.Unavailable, "Leader did not confirm leadership transfer past epoch %d", leaseEpoch)
 		}
-		resolveCtx, resolveCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		current, resolveErr := coordinatorClient.GetLeadership(resolveCtx, &coordinator.GetLeadershipRequest{})
-		resolveCancel()
-		if resolveErr != nil || current.GetLeader().GetLeaderId() != selfEndpoints.GetLeaderId() || current.GetLeaseEpoch() <= leaseEpoch {
-			return status.Errorf(codes.Unavailable, "Leadership transfer was not confirmed: stream=%v, coordinator=%v", recvErr, resolveErr)
+		if err := awaitLeadershipTransfer(ctx, coordinatorClient, selfEndpoints.GetLeaderId(), leaseEpoch); err != nil {
+			return status.Errorf(codes.Unavailable, "Leadership transfer was not confirmed: stream=%v, coordinator=%v", recvErr, err)
 		}
 	}
 	gate.SetLeader(selfEndpoints)
