@@ -55,7 +55,7 @@ func TestNewActionRouterFromConfigurationPersistentWorkersPerPlatform(t *testing
 	}
 	// The platform properties of an action that requests a container
 	// image, and optionally uses a tool as a persistent worker.
-	platformOf := func(containerImage, tool string) *remoteexecution.Platform {
+	platformOf := func(containerImage, tool, protocol string) *remoteexecution.Platform {
 		p := &remoteexecution.Platform{
 			Properties: []*remoteexecution.Platform_Property{
 				{Name: "container-image", Value: containerImage},
@@ -67,31 +67,36 @@ func TestNewActionRouterFromConfigurationPersistentWorkersPerPlatform(t *testing
 				Name: "persistentWorkerKey", Value: tool,
 			})
 		}
+		if protocol != "" {
+			p.Properties = append(p.Properties, &remoteexecution.Platform_Property{
+				Name: "persistentWorkerProtocol", Value: protocol,
+			})
+		}
 		return p
 	}
 
 	actionRouter, err := routing.NewActionRouterFromConfiguration(&pb.ActionRouterConfiguration{
 		Kind: &pb.ActionRouterConfiguration_PlatformPropertyPresence{
 			PlatformPropertyPresence: &pb.PlatformPropertyPresenceActionRouterConfiguration{
-				PlatformPropertyNames: []string{"persistentWorkerKey"},
+				PlatformPropertyNames: []string{"persistentWorkerKey", "persistentWorkerProtocol"},
 				PresentActionRouter: &pb.ActionRouterConfiguration{
 					Kind: &pb.ActionRouterConfiguration_Demultiplexing{
 						Demultiplexing: &pb.DemultiplexingActionRouterConfiguration{
 							PlatformKeyExtractor: &pb.PlatformKeyExtractorConfiguration{
 								Kind: &pb.PlatformKeyExtractorConfiguration_Stripping{
 									Stripping: &pb.StrippingPlatformKeyExtractorConfiguration{
-										PropertyNames: []string{"persistentWorkerKey"},
+										PropertyNames: []string{"persistentWorkerKey", "persistentWorkerProtocol"},
 										Base:          platformOfAction,
 									},
 								},
 							},
 							Backends: []*pb.DemultiplexingActionRouterConfiguration_Backend{
 								{
-									Platform:     platformOf("ubuntu22", ""),
+									Platform:     platformOf("ubuntu22", "", ""),
 									ActionRouter: routerToPool("persistent-workers-ubuntu22"),
 								},
 								{
-									Platform:     platformOf("ubuntu24", ""),
+									Platform:     platformOf("ubuntu24", "", ""),
 									ActionRouter: routerToPool("persistent-workers-ubuntu24"),
 								},
 							},
@@ -111,15 +116,38 @@ func TestNewActionRouterFromConfigurationPersistentWorkersPerPlatform(t *testing
 		expectedPlatform *remoteexecution.Platform
 	}{
 		// The container image selects the workers. The tool does not.
-		"JavaOnUbuntu22":   {platformOf("ubuntu22", "javac"), pool("persistent-workers-ubuntu22")},
-		"KotlinOnUbuntu22": {platformOf("ubuntu22", "kotlinc"), pool("persistent-workers-ubuntu22")},
-		"JavaOnUbuntu24":   {platformOf("ubuntu24", "javac"), pool("persistent-workers-ubuntu24")},
+		"JavaOnUbuntu22":   {platformOf("ubuntu22", "javac", ""), pool("persistent-workers-ubuntu22")},
+		"KotlinOnUbuntu22": {platformOf("ubuntu22", "kotlinc", ""), pool("persistent-workers-ubuntu22")},
+		"JavaOnUbuntu24":   {platformOf("ubuntu24", "javac", ""), pool("persistent-workers-ubuntu24")},
+		"JavaWithProtocolOnUbuntu22": {
+			platformOf("ubuntu22", "javac", "json"),
+			pool("persistent-workers-ubuntu22"),
+		},
+		"JavaWithProtocolOnUbuntu24": {
+			platformOf("ubuntu24", "javac", "json"),
+			pool("persistent-workers-ubuntu24"),
+		},
+		"KotlinWithProtocolOnUbuntu24": {
+			platformOf("ubuntu24", "kotlinc", "proto"),
+			pool("persistent-workers-ubuntu24"),
+		},
+		// An action that carries persistentWorkerProtocol without
+		// persistentWorkerKey should still be sent to a persistent
+		// worker pool, as the presence router matches it.
+		"ProtocolOnlyOnUbuntu24": {
+			platformOf("ubuntu24", "", "json"),
+			pool("persistent-workers-ubuntu24"),
+		},
 		// Container images that don't have workers of their own.
-		"JavaOnDebian13": {platformOf("debian13", "javac"), pool("persistent-workers")},
+		"JavaOnDebian13": {platformOf("debian13", "javac", ""), pool("persistent-workers")},
+		"JavaWithProtocolOnDebian13": {
+			platformOf("debian13", "javac", "json"),
+			pool("persistent-workers"),
+		},
 		// Actions that can't use a persistent worker are sent to
 		// workers that announce the same platform properties.
-		"CxxOnUbuntu22": {platformOf("ubuntu22", ""), platformOf("ubuntu22", "")},
-		"CxxOnUbuntu24": {platformOf("ubuntu24", ""), platformOf("ubuntu24", "")},
+		"CxxOnUbuntu22": {platformOf("ubuntu22", "", ""), platformOf("ubuntu22", "", "")},
+		"CxxOnUbuntu24": {platformOf("ubuntu24", "", ""), platformOf("ubuntu24", "", "")},
 	} {
 		t.Run(name, func(t *testing.T) {
 			action := &remoteexecution.Action{Platform: test.actionPlatform}

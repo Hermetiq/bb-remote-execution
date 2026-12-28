@@ -254,10 +254,25 @@ func TestPersistentWorkerCommandRequest(t *testing.T) {
 	require.False(t, workRequest.Cancel)
 	require.Empty(t, workRequest.SandboxDir)
 	var inputPaths []string
+	// WorkRequest.Inputs[].Path is relative to the worker's working
+	// directory ("subdir"), not the input root. Build a map from the
+	// rebased path back to the original input-root-relative path.
+	rebasedToOriginal := map[string]string{}
+	for inputPath := range inputs {
+		var rebased string
+		if strings.HasPrefix(inputPath, "subdir/") {
+			rebased = inputPath[len("subdir/"):]
+		} else {
+			rebased = "../" + inputPath
+		}
+		rebasedToOriginal[rebased] = inputPath
+	}
 	for _, input := range workRequest.Inputs {
 		inputPaths = append(inputPaths, input.Path)
+		original, ok := rebasedToOriginal[input.Path]
+		require.True(t, ok, "unexpected input path %q", input.Path)
 		// Bazel sends the hash in hexadecimal form.
-		require.Equal(t, inputs[input.Path].Digest.Hash, string(input.Digest))
+		require.Equal(t, inputs[original].Digest.Hash, string(input.Digest))
 	}
 	require.Len(t, inputPaths, len(inputs))
 	require.True(t, slices.IsSorted(inputPaths))

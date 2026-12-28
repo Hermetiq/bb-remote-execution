@@ -227,7 +227,7 @@ func TestPersistentBuildExecutorReuse(test *testing.T) {
 			require.NoError(test, proto.Unmarshal(request.SerializedWorkRequest, workRequest))
 			require.Equal(test, []string{"source", "out/result"}, workRequest.Arguments)
 			require.Len(test, workRequest.Inputs, 3)
-			require.Equal(test, "pkg/args", workRequest.Inputs[0].Path)
+			require.Equal(test, "args", workRequest.Inputs[0].Path)
 			require.Equal(test, int32(0), workRequest.RequestId)
 			contents, err := os.ReadFile(filepath.Join(workingPath, "source"))
 			require.NoError(test, err)
@@ -696,8 +696,8 @@ func TestPersistentBuildExecutorSharedInputDirectory(test *testing.T) {
 		workRequest := &worker_pb.WorkRequest{}
 		require.NoError(test, proto.Unmarshal(request.SerializedWorkRequest, workRequest))
 		require.Len(test, workRequest.Inputs, 6)
-		require.Equal(test, "alias/args", workRequest.Inputs[0].Path)
-		require.Equal(test, "pkg/args", workRequest.Inputs[3].Path)
+		require.Equal(test, "../alias/args", workRequest.Inputs[0].Path)
+		require.Equal(test, "args", workRequest.Inputs[3].Path)
 		return persistentExecutorTestResponse(test, &worker_pb.WorkResponse{}), nil
 	})
 	response, _ := fixture.execute(context.Background(), request)

@@ -61,10 +61,20 @@ type FileSystem struct {
 }
 
 func NewFileSystem(rootDirectory virtual.Directory, caseSensitive bool) *FileSystem {
+	// The open-handle pool must compare names using the same
+	// case-sensitivity as the underlying VFS, so that handles to the same
+	// entry opened under different-cased spellings (only possible when
+	// case-insensitive) are kept in sync after a rename. bb_worker pairs
+	// caseSensitive with the matching ComponentNormalizer, so derive the
+	// normalizer from the flag here.
+	normalizer := virtual.CaseSensitiveComponentNormalizer
+	if !caseSensitive {
+		normalizer = virtual.CaseInsensitiveComponentNormalizer
+	}
 	return &FileSystem{
 		caseSensitive: caseSensitive,
 		rootDirectory: rootDirectory,
-		openFiles:     newOpenedNodesPool(),
+		openFiles:     newOpenedNodesPool(normalizer),
 	}
 }
 

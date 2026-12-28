@@ -97,7 +97,7 @@ func NewPersistentWorkerCommand(platform *remoteexecution.Platform, command *rem
 			return nil, util.StatusWrapf(err, "Invalid digest for input %q", inputPath)
 		}
 		prepared.inputs = append(prepared.inputs, &worker_pb.Input{
-			Path: inputPath,
+			Path: relativizePersistentWorkerInputPath(workingDirectory, inputPath),
 			// Bazel provides workers with the hexadecimal
 			// representation of the hash, not the hash itself.
 			Digest: []byte(file.Digest.Hash),
@@ -206,6 +206,32 @@ func validPersistentWorkerInputPath(inputPath string) bool {
 	return inputPath != "" && inputPath != "." && inputPath != ".." &&
 		!path.IsAbs(inputPath) && !strings.HasPrefix(inputPath, "../") &&
 		path.Clean(inputPath) == inputPath && !strings.ContainsRune(inputPath, '\x00')
+}
+
+// relativizePersistentWorkerInputPath computes the path of an input
+// relative to the worker's working directory. The Bazel worker protocol
+// defines Input.path as relative to the directory the worker process is
+// launched in, which is <input_root>/<working_directory>. Input paths
+// from the REv2 manifest are input-root-relative, so they must be
+// rebased before being placed in WorkRequest.Inputs. Inputs outside the
+// working directory are expressed using "../" prefixes, which the
+// protocol permits.
+func relativizePersistentWorkerInputPath(workingDirectory, inputPath string) string {
+	if workingDirectory == "" {
+		return inputPath
+	}
+	wdParts := strings.Split(workingDirectory, "/")
+	inputParts := strings.Split(inputPath, "/")
+	common := 0
+	for common < len(wdParts) && common < len(inputParts) && wdParts[common] == inputParts[common] {
+		common++
+	}
+	var parts []string
+	for range len(wdParts) - common {
+		parts = append(parts, "..")
+	}
+	parts = append(parts, inputParts[common:]...)
+	return strings.Join(parts, "/")
 }
 
 // NewExecuteInPersistentWorkerRequest expands flag files and serializes

@@ -33,6 +33,21 @@ message SizeClassQueueSnapshot {
   bool may_be_removed = 2;
   repeated TaskSnapshot tasks = 3;
   repeated buildbarn.buildqueuestate.DrainState drains = 4;
+
+  // Workers in this size class queue that were marked terminating by
+  // TerminateWorkers. The per-worker terminating flag is, in effect, a
+  // drain that cannot be cleared; carrying it across the handover
+  // prevents the candidate scheduler from assigning new tasks to workers
+  // slated for termination. This is the per-worker analogue of `drains`.
+  repeated TerminatingWorkerSnapshot terminating_workers = 5;
+}
+
+message TerminatingWorkerSnapshot {
+  // The worker ID of a worker that was marked terminating. Restoring this
+  // entry preserves the per-worker drain across the handover, so the worker
+  // does not receive new tasks after completing its current task (or
+  // immediately, if it was idle at snapshot time).
+  map<string, string> worker_id = 1;
 }
 
 message TaskSnapshot {

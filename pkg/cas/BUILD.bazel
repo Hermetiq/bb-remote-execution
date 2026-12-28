@@ -66,6 +66,7 @@ go_test(
         "existence_precondition_stream_reader_test.go",
         "failed_precondition_test.go",
         "hardlinking_file_fetcher_test.go",
+        "tree_root_digest_repro_test.go",
     ],
     deps = [
         ":cas",
