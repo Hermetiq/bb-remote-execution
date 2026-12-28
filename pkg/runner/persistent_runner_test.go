@@ -584,6 +584,9 @@ func TestPersistentRunnerResourceUsage(t *testing.T) {
 		// Launchers of tools may keep running while the actual tool
 		// runs as a child. Its resource usage should be reported.
 		"Wrapped": {"--wrap"},
+		// Children that leave the process group (e.g., by calling
+		// setsid()) should still have their resource usage reported.
+		"WrappedEscaped": {"--wrap", "--escape"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -619,6 +622,9 @@ func TestPersistentRunnerMemorySize(t *testing.T) {
 	for name, arguments := range map[string][]string{
 		"Direct":  nil,
 		"Wrapped": {"--wrap"},
+		// Children that leave the process group (e.g., by calling
+		// setsid()) should still have their memory usage reported.
+		"WrappedEscaped": {"--wrap", "--escape"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
