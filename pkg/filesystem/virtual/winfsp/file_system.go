@@ -805,7 +805,8 @@ func (fs *FileSystem) releasePath(file openedNode) {
 		/* sa = */ nil,
 		windows.OPEN_EXISTING,
 		windows.FILE_FLAG_OPEN_REPARSE_POINT,
-		/* templatefile = */ 0)
+		/* templatefile = */ 0,
+	)
 	if err != nil {
 		return
 	}
@@ -816,7 +817,8 @@ func (fs *FileSystem) releasePath(file openedNode) {
 		handle,
 		windows.FileRenameInfo,
 		(*byte)(unsafe.Pointer(&info)),
-		uint32(unsafe.Sizeof(info)))
+		uint32(unsafe.Sizeof(info)),
+	)
 }
 
 // getFullPath converts a path inside the file system to an absolute path

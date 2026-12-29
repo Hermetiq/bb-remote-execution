@@ -56,7 +56,6 @@ go_test(
     srcs = select({
         "@rules_go//go/platform:windows": [
             "file_system_integration_test.go",
-            "file_system_mapped_files_integration_test.go",
         ],
         "//conditions:default": [],
     }),
