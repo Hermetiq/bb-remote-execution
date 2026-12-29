@@ -1,0 +1,13 @@
+load("@rules_go//go:def.bzl", "go_library")
+
+go_library(
+    name = "jetstream",
+    srcs = ["storage.go"],
+    importpath = "github.com/buildbarn/bb-remote-execution/pkg/scheduler/recovery/jetstream",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//pkg/scheduler/recovery",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)

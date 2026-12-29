@@ -79,6 +79,8 @@ use_repo(
     "com_github_gorilla_mux",
     "com_github_hanwen_go_fuse_v2",
     "com_github_kballard_go_shellquote",
+    "com_github_nats_io_nats_go",
+    "com_github_nats_io_nats_server_v2",
     "com_github_prometheus_client_golang",
     "com_github_spf13_pflag",
     "com_github_stretchr_testify",
