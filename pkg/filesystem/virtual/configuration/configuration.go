@@ -47,9 +47,10 @@ type nfsv4Mount struct {
 }
 
 type winfspMount struct {
-	mountPath     string
-	fsName        string
-	caseSensitive bool
+	mountPath       string
+	handleAllocator *virtual.FUSEStatefulHandleAllocator
+	fsName          string
+	caseSensitive   bool
 }
 
 func (m *nfsv4Mount) Expose(terminationGroup program.Group, rootDirectory virtual.Directory) error {
@@ -182,9 +183,10 @@ func NewMountFromConfiguration(configuration *pb.MountConfiguration, fsName stri
 	case *pb.MountConfiguration_Winfsp:
 		handleAllocator := virtual.NewFUSEHandleAllocator(random.FastThreadSafeGenerator)
 		return &winfspMount{
-			mountPath:     configuration.MountPath,
-			fsName:        fsName,
-			caseSensitive: caseSensitive,
+			mountPath:       configuration.MountPath,
+			handleAllocator: handleAllocator,
+			fsName:          fsName,
+			caseSensitive:   caseSensitive,
 		}, handleAllocator, nil
 	default:
 		return nil, nil, status.Error(codes.InvalidArgument, "No virtual file system backend configuration provided")

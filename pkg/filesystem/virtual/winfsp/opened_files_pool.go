@@ -24,6 +24,12 @@ type openedNodesPool struct {
 	// mounts) are all kept in sync after a rename. This matches how the
 	// VFS itself resolves names, which keys entries by NormalizedComponent.
 	normalizer virtual.ComponentNormalizer
+	// handlesByName indexes the handles that are not detached by the
+	// name of the directory entry through which they were opened.
+	handlesByName map[virtual.NormalizedComponent]map[uintptr]*openedNode
+	// detachingNodes holds the files whose paths are being released by
+	// FileSystem.NotifyRemoval(), keyed by the path known to WinFSP.
+	detachingNodes map[string]virtual.DirectoryChild
 }
 
 type openedNode struct {
@@ -31,14 +37,96 @@ type openedNode struct {
 	parent    virtual.Directory
 	node      virtual.DirectoryChild
 	shareMask virtual.ShareMask
+	// winfspPath is the path of the file, as known by WinFSP.
+	winfspPath string
+	// detached is set if the directory entry through which the node was
+	// opened has been removed. As another file may have been created
+	// under the same name, the parent directory and name must no longer
+	// be used to alter the directory.
+	detached bool
 }
 
 func newOpenedNodesPool(normalizer virtual.ComponentNormalizer) openedNodesPool {
 	return openedNodesPool{
-		handles:    make(map[uintptr]*openedNode),
-		nextHandle: 1,
-		normalizer: normalizer,
+		handles:        make(map[uintptr]*openedNode),
+		nextHandle:     1,
+		normalizer:     normalizer,
+		handlesByName:  make(map[virtual.NormalizedComponent]map[uintptr]*openedNode),
+		detachingNodes: make(map[string]virtual.DirectoryChild),
 	}
+}
+
+func (ofp *openedNodesPool) attachLocked(handle uintptr, node *openedNode) {
+	name := ofp.normalizer.Normalize(node.name)
+	handles, ok := ofp.handlesByName[name]
+	if !ok {
+		handles = make(map[uintptr]*openedNode, 1)
+		ofp.handlesByName[name] = handles
+	}
+	handles[handle] = node
+}
+
+func (ofp *openedNodesPool) detachLocked(handle uintptr, node *openedNode) {
+	name := ofp.normalizer.Normalize(node.name)
+	if handles, ok := ofp.handlesByName[name]; ok {
+		delete(handles, handle)
+		if len(handles) == 0 {
+			delete(ofp.handlesByName, name)
+		}
+	}
+}
+
+// detachNodes marks all handles that were opened through a given
+// directory entry as being detached. If any of these refer to a file,
+// that file is returned.
+func (ofp *openedNodesPool) detachNodes(parent virtual.Directory, name path.Component) (openedNode, bool) {
+	ofp.nodeLock.Lock()
+	defer ofp.nodeLock.Unlock()
+	var file openedNode
+	foundFile := false
+	for handle, opened := range ofp.handlesByName[ofp.normalizer.Normalize(name)] {
+		if opened.parent != parent {
+			continue
+		}
+		opened.detached = true
+		ofp.detachLocked(handle, opened)
+		if _, leaf := opened.node.GetPair(); leaf != nil {
+			file = *opened
+			foundFile = true
+		}
+	}
+	return file, foundFile
+}
+
+// getParentsForName returns the directories containing a given name
+// through which nodes are currently opened.
+func (ofp *openedNodesPool) getParentsForName(name path.Component) map[virtual.Directory]struct{} {
+	ofp.nodeLock.Lock()
+	defer ofp.nodeLock.Unlock()
+	parents := map[virtual.Directory]struct{}{}
+	for _, opened := range ofp.handlesByName[ofp.normalizer.Normalize(name)] {
+		parents[opened.parent] = struct{}{}
+	}
+	return parents
+}
+
+func (ofp *openedNodesPool) setDetachingNode(winfspPath string, node virtual.DirectoryChild) {
+	ofp.nodeLock.Lock()
+	defer ofp.nodeLock.Unlock()
+	ofp.detachingNodes[winfspPath] = node
+}
+
+func (ofp *openedNodesPool) clearDetachingNode(winfspPath string) {
+	ofp.nodeLock.Lock()
+	defer ofp.nodeLock.Unlock()
+	delete(ofp.detachingNodes, winfspPath)
+}
+
+func (ofp *openedNodesPool) getDetachingNode(winfspPath string) (virtual.DirectoryChild, bool) {
+	ofp.nodeLock.Lock()
+	defer ofp.nodeLock.Unlock()
+	node, ok := ofp.detachingNodes[winfspPath]
+	return node, ok
 }
 
 func (ofp *openedNodesPool) nodeForHandle(handle uintptr) (virtual.DirectoryChild, error) {
@@ -85,7 +173,7 @@ func (ofp *openedNodesPool) trackedNodeForHandle(handle uintptr) (openedNode, er
 	return *node, nil
 }
 
-func (ofp *openedNodesPool) updateLocationAfterRename(node virtual.DirectoryChild, oldParent virtual.Directory, oldName path.Component, newParent virtual.Directory, newName path.Component) {
+func (ofp *openedNodesPool) updateLocationAfterRename(node virtual.DirectoryChild, oldParent virtual.Directory, oldName path.Component, newParent virtual.Directory, newName path.Component, newWinFSPPath string) {
 	ofp.nodeLock.Lock()
 	defer ofp.nodeLock.Unlock()
 	// Match handle records the same way the VFS resolves names: by
@@ -96,24 +184,25 @@ func (ofp *openedNodesPool) updateLocationAfterRename(node virtual.DirectoryChil
 	// handle's record pointing at the pre-rename name, breaking later
 	// delete-on-close and SetReparsePoint operations on that handle.
 	oldNameNormalized := ofp.normalizer.Normalize(oldName)
-	for _, opened := range ofp.handles {
-		if opened.node == node && opened.parent == oldParent && ofp.normalizer.Normalize(opened.name) == oldNameNormalized {
+	for handle, opened := range ofp.handles {
+		if !opened.detached && opened.node == node && opened.parent == oldParent && ofp.normalizer.Normalize(opened.name) == oldNameNormalized {
+			ofp.detachLocked(handle, opened)
 			opened.parent = newParent
 			opened.name = newName
+			opened.winfspPath = newWinFSPPath
+			ofp.attachLocked(handle, opened)
 		}
 	}
 }
 
-func (ofp *openedNodesPool) createHandle(parent virtual.Directory, name path.Component, node virtual.DirectoryChild, shareMask virtual.ShareMask) uintptr {
+func (ofp *openedNodesPool) createHandle(node openedNode) uintptr {
 	ofp.nodeLock.Lock()
 	defer ofp.nodeLock.Unlock()
 	handle := ofp.nextHandle
 	ofp.nextHandle++
-	ofp.handles[handle] = &openedNode{
-		parent:    parent,
-		name:      name,
-		node:      node,
-		shareMask: shareMask,
+	ofp.handles[handle] = &node
+	if node.parent != nil && !node.detached {
+		ofp.attachLocked(handle, &node)
 	}
 	return handle
 }
@@ -126,5 +215,8 @@ func (ofp *openedNodesPool) removeHandle(handle uintptr) (*openedNode, error) {
 		return nil, windows.STATUS_INVALID_HANDLE
 	}
 	delete(ofp.handles, handle)
+	if node.parent != nil && !node.detached {
+		ofp.detachLocked(handle, node)
+	}
 	return node, nil
 }

@@ -17,6 +17,7 @@ func (m *winfspMount) Expose(terminationGroup program.Group, rootDirectory virtu
 	if err != nil {
 		return err
 	}
+	m.handleAllocator.RegisterRemovalNotifier(winfspFs.NotifyRemoval)
 	// Automatically unmount upon shutdown.
 	terminationGroup.Go(func(ctx context.Context, siblingsGroup, dependenciesGroup program.Group) error {
 		<-ctx.Done()
