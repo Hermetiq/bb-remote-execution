@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"sort"
+	"strings"
 
 	remoteexecution "github.com/bazelbuild/remote-apis/build/bazel/remote/execution/v2"
 	"github.com/buildbarn/bb-remote-execution/pkg/cas"
@@ -52,6 +53,20 @@ func newOutputDirectory() *outputNode {
 		pathsToUpload:  map[path.Component][]string{},
 		subdirectories: map[path.Component]*outputNode{},
 	}
+}
+
+// containsPath is recursively invoked by OutputHierarchy.containsPath()
+// to determine whether a path is an output, or is inside of one.
+func (on *outputNode) containsPath(components []string) bool {
+	component, ok := path.NewComponent(components[0])
+	if !ok {
+		return false
+	}
+	if _, ok := on.pathsToUpload[component]; ok {
+		return true
+	}
+	child, ok := on.subdirectories[component]
+	return ok && len(components) > 1 && child.containsPath(components[1:])
 }
 
 // CreateParentDirectories is recursive invoked by
@@ -468,6 +483,12 @@ type ParentPopulatableDirectory interface {
 	Close() error
 	EnterParentPopulatableDirectory(name path.Component) (ParentPopulatableDirectory, error)
 	Mkdir(name path.Component, perm os.FileMode) error
+}
+
+// containsPath returns whether a canonical, input-root-relative path is an
+// output of the build action, or is inside of an output directory.
+func (oh *OutputHierarchy) containsPath(p string) bool {
+	return len(oh.rootsToUpload) > 0 || oh.root.containsPath(strings.Split(p, "/"))
 }
 
 // CreateParentDirectories creates parent directories of outputs. This

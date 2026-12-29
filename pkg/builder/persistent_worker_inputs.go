@@ -18,12 +18,20 @@ import (
 // permitted.
 var errTooManyPersistentWorkerInputs = status.Error(codes.ResourceExhausted, "Input root contains too many files to be processed by a persistent worker")
 
-// readPersistentWorkerInputs obtains the list of files in the input root,
-// which needs to be provided to the worker as part of every request. The
-// list must be complete, as workers use it to determine which of their
-// cached state is still valid.
-func readPersistentWorkerInputs(ctx context.Context, fetcher cas.DirectoryFetcher, rootDigest digest.Digest, maximumFileCount uint64) (map[string]*remoteexecution.FileNode, error) {
-	inputs := map[string]*remoteexecution.FileNode{}
+type persistentWorkerInputs struct {
+	files               map[string]*remoteexecution.FileNode
+	symlinks            map[string]string
+	scratchPathOccupied bool
+}
+
+// readPersistentWorkerInputs obtains the complete list of files for the
+// work request. Symlinks are used for process compatibility only, as the
+// worker protocol has no way to represent their targets.
+func readPersistentWorkerInputs(ctx context.Context, fetcher cas.DirectoryFetcher, rootDigest digest.Digest, maximumFileCount uint64) (persistentWorkerInputs, error) {
+	inputs := persistentWorkerInputs{
+		files:    map[string]*remoteexecution.FileNode{},
+		symlinks: map[string]string{},
+	}
 	activeDirectories := map[digest.Digest]struct{}{}
 	var visit func(digest.Digest, *path.Trace) error
 	visit = func(directoryDigest digest.Digest, directoryPath *path.Trace) error {
@@ -62,15 +70,17 @@ func readPersistentWorkerInputs(ctx context.Context, fetcher cas.DirectoryFetche
 			if _, err := rootDigest.GetDigestFunction().NewDigestFromProto(file.GetDigest()); err != nil {
 				return util.StatusWrapf(err, "Invalid digest for input %q", filePath.GetUNIXString())
 			}
-			if uint64(len(inputs)) >= maximumFileCount {
+			if uint64(len(inputs.files)) >= maximumFileCount {
 				return errTooManyPersistentWorkerInputs
 			}
-			inputs[filePath.GetUNIXString()] = file
+			inputs.files[filePath.GetUNIXString()] = file
 		}
 		for _, symlink := range directory.Symlinks {
-			if _, err := childPath(symlink.GetName()); err != nil {
+			linkPath, err := childPath(symlink.GetName())
+			if err != nil {
 				return err
 			}
+			inputs.symlinks[linkPath.GetUNIXString()] = symlink.Target
 		}
 		for _, child := range directory.Directories {
 			childTrace, err := childPath(child.GetName())
@@ -84,6 +94,9 @@ func readPersistentWorkerInputs(ctx context.Context, fetcher cas.DirectoryFetche
 			if err := visit(childDigest, childTrace); err != nil {
 				return err
 			}
+		}
+		if directoryPath == nil {
+			_, inputs.scratchPathOccupied = names[persistentWorkerScratchDirectoryComponent]
 		}
 		return nil
 	}

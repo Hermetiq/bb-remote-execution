@@ -305,9 +305,6 @@ func TestPersistentBuildExecutorFallback(test *testing.T) {
 			command.Platform = action.Platform
 			action.Platform = &remoteexecution.Platform{}
 		}},
-		{name: "UnmarkedTool", modify: func(action *remoteexecution.Action, command *remoteexecution.Command, directory *remoteexecution.Directory) {
-			directory.Files[1].NodeProperties = nil
-		}},
 		{name: "TooManyInputFiles", modify: func(action *remoteexecution.Action, command *remoteexecution.Command, directory *remoteexecution.Directory) {
 			addPersistentExecutorTestFiles(directory, persistentExecutorTestMaximumInputFiles+1)
 		}},
@@ -385,6 +382,56 @@ func TestPersistentBuildExecutorInputSymlink(test *testing.T) {
 
 	fixture.runner.EXPECT().CloseSession(gomock.Any(), &runner_pb.SessionRequest{SessionId: "session"}).Return(&emptypb.Empty{}, nil)
 	require.NoError(test, fixture.executor.Close(context.Background()))
+}
+
+func TestPersistentBuildExecutorPreservesScratchPath(test *testing.T) {
+	// Marked tools retain their environment. Unmarked tools must also
+	// keep the original scratch path if the stable name is taken.
+	for _, tc := range []struct {
+		name   string
+		marked bool
+		output string
+	}{
+		{name: "MarkedTool", marked: true},
+		{name: "Input"},
+		{name: "Output", output: "../.bb_worker_scratch"},
+		{name: "OutputParent", output: "../.bb_worker_scratch/file"},
+		{name: "EntireRoot", output: ".."},
+	} {
+		test.Run(tc.name, func(test *testing.T) {
+			fixture := newPersistentExecutorTestFixture(test)
+			request := fixture.request("tool", "source", func(_ *remoteexecution.Action, command *remoteexecution.Command, directory *remoteexecution.Directory) {
+				if !tc.marked {
+					directory.Files[1].NodeProperties = nil
+				}
+				if tc.output != "" {
+					command.OutputPaths = []string{tc.output}
+				}
+				directory.Directories = []*remoteexecution.DirectoryNode{{Name: "scratch", Digest: fixture.storage.addDirectory(&remoteexecution.Directory{}).GetProto()}}
+				command.EnvironmentVariables = []*remoteexecution.Command_EnvironmentVariable{{Name: "BUCK_SCRATCH_PATH", Value: "scratch"}}
+			})
+			if tc.name == "Input" {
+				rootDigest, err := fixture.storage.function.NewDigestFromProto(request.Action.InputRootDigest)
+				require.NoError(test, err)
+				root := proto.Clone(fixture.storage.directories[rootDigest]).(*remoteexecution.Directory)
+				root.Files = []*remoteexecution.FileNode{{Name: ".bb_worker_scratch", Digest: fixture.storage.addBytes([]byte("input")).GetProto()}}
+				request.Action.InputRootDigest = fixture.storage.addDirectory(root).GetProto()
+				actionBytes, err := proto.Marshal(request.Action)
+				require.NoError(test, err)
+				request.ActionDigest = fixture.storage.addBytes(actionBytes).GetProto()
+			}
+			fixture.runner.EXPECT().CreateSession(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, request *runner_pb.CreateSessionRequest, options ...grpc.CallOption) (*runner_pb.CreateSessionResponse, error) {
+				require.Equal(test, "scratch", request.EnvironmentVariables["BUCK_SCRATCH_PATH"])
+				require.DirExists(test, filepath.Join(fixture.nativePath, request.InputRootDirectory, request.WorkingDirectory, "scratch"))
+				return &runner_pb.CreateSessionResponse{SessionId: "session"}, nil
+			})
+			fixture.expectExecute("session")
+			response, _ := fixture.execute(context.Background(), request)
+			require.NoError(test, status.ErrorProto(response.Status))
+			fixture.expectCloseSession("session")
+			require.NoError(test, fixture.executor.Close(context.Background()))
+		})
+	}
 }
 
 func TestPersistentBuildExecutorPlatform(test *testing.T) {

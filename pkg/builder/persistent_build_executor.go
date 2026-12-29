@@ -29,6 +29,8 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 )
 
+var persistentWorkerScratchDirectoryComponent = path.MustNewComponent(".bb_worker_scratch")
+
 // PersistentBuildExecutor executes eligible actions in persistent worker
 // sessions, delegating other actions to an ordinary BuildExecutor. Each
 // instance belongs to one execution slot. Sessions are obtained from a pool
@@ -180,16 +182,19 @@ func (executor *PersistentBuildExecutor) Execute(ctx context.Context, filePool p
 		attachErrorToExecuteResponse(response, err)
 		return response
 	}
-	prepared, err := NewPersistentWorkerCommand(platform, command, digestFunction, inputs, getCommandEnvironmentVariables(command, executor.environmentVariables))
+	outputHierarchy, err := NewOutputHierarchy(command)
 	if err != nil {
 		attachErrorToExecuteResponse(response, err)
 		return response
 	}
-	if prepared == nil {
-		persistentWorkerActionsNoToolInputs.Inc()
-		return executor.ordinary.Execute(ctx, filePool, monitor, digestFunction, request, executionStateUpdates)
+	// Keep scratch files out of declared outputs, including uploads of
+	// the entire input root.
+	if len(outputHierarchy.rootsToUpload) > 0 ||
+		outputHierarchy.root.pathsToUpload[persistentWorkerScratchDirectoryComponent] != nil ||
+		outputHierarchy.root.subdirectories[persistentWorkerScratchDirectoryComponent] != nil {
+		inputs.scratchPathOccupied = true
 	}
-	outputHierarchy, err := NewOutputHierarchy(command)
+	prepared, err := newPersistentWorkerCommand(platform, command, digestFunction, inputs, getCommandEnvironmentVariables(command, executor.environmentVariables))
 	if err != nil {
 		attachErrorToExecuteResponse(response, err)
 		return response
@@ -272,10 +277,22 @@ func (executor *PersistentBuildExecutor) Execute(ctx context.Context, filePool p
 			FetchingInputs: &emptypb.Empty{},
 		},
 	}
-	lease, err = session.workspace.Prepare(ctx, inputRootDigest, outputHierarchy)
+	if len(prepared.toolInputPaths) > 0 {
+		lease, err = session.workspace.Prepare(ctx, inputRootDigest, outputHierarchy)
+	} else {
+		lease, err = session.workspace.PrepareWithUnmarkedTools(ctx, inputRootDigest, inputs.files, outputHierarchy)
+	}
 	if err != nil {
 		attachErrorToExecuteResponse(response, err)
 		return response
+	}
+	if prepared.createScratch {
+		// The workspace preserves only input files and their ancestors.
+		// Its normal cleanup removes the directory after each request.
+		if err := lease.InputRootDirectory.Mkdir(persistentWorkerScratchDirectoryComponent, 0o777); err != nil {
+			attachErrorToExecuteResponse(response, util.StatusWrap(err, "Failed to create persistent worker scratch directory"))
+			return response
+		}
 	}
 	executionStateUpdates <- &remoteworker.CurrentState_Executing{
 		ActionDigest: request.ActionDigest,
@@ -284,7 +301,7 @@ func (executor *PersistentBuildExecutor) Execute(ctx context.Context, filePool p
 		},
 	}
 	executionContext, cancelExecution := session.Clock.NewContextWithTimeout(lease.Context, action.Timeout.AsDuration())
-	workResponse, runResponse, executionError := executor.executeInSession(executionContext, session, prepared, inputs, digestFunction)
+	workResponse, runResponse, executionError := executor.executeInSession(executionContext, session, prepared, inputs.files, digestFunction)
 	if executionError == nil && executionContext.Err() != nil {
 		executionError = status.FromContextError(executionContext.Err()).Err()
 	}
