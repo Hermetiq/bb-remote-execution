@@ -61,6 +61,23 @@ const persistentWorkerSessionCleanupTimeout = 30 * time.Second
 // the default maximum message size of bb_runner.
 const defaultMaximumPersistentWorkerInputFiles = 100000
 
+// getChildDirectoriesAttributeCaching returns how long NFSv4 clients may
+// cache directories inside a build directory.
+//
+// The input root of a regular action is only modified through the mount
+// point. Persistent workers keep using the same input root, while bb_worker
+// changes its contents between actions. NFSv4 provides no facilities for
+// informing the client of this. If directories were cached, persistent
+// workers would observe files belonging to previous actions.
+func getChildDirectoriesAttributeCaching(runners []*bb_worker.RunnerConfiguration) virtual_configuration.AttributeCachingDuration {
+	for _, runner := range runners {
+		if runner.EnablePersistentWorkers {
+			return virtual_configuration.NoAttributeCaching
+		}
+	}
+	return virtual_configuration.LongAttributeCaching
+}
+
 func main() {
 	program.RunMain(func(ctx context.Context, siblingsGroup, dependenciesGroup program.Group) error {
 		if len(os.Args) != 2 {
@@ -221,7 +238,7 @@ func main() {
 					backend.Virtual.Mount,
 					"bb_worker",
 					/* rootDirectory = */ virtual_configuration.ShortAttributeCaching,
-					/* childDirectories = */ virtual_configuration.LongAttributeCaching,
+					/* childDirectories = */ getChildDirectoriesAttributeCaching(buildDirectoryConfiguration.Runners),
 					/* leaves = */ virtual_configuration.LongAttributeCaching,
 					!backend.Virtual.CaseInsensitive,
 				)
