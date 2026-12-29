@@ -5,6 +5,7 @@ package winfsp
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -55,6 +56,12 @@ type FileSystem struct {
 	caseSensitive bool
 	rootDirectory virtual.Directory
 	openFiles     openedNodesPool
+	mountpoint    string
+
+	// Held while asking WinFSP to release the path of a removed file.
+	detachLock sync.Mutex
+	// Number of files whose path has been released.
+	detachedFiles uint64
 
 	// This does not need to be locked; WinFSP enforces a read/write lock.
 	label []uint16
@@ -90,7 +97,7 @@ func (fs *FileSystem) Mount(fsName, mountpoint string) (*ffi.FileSystem, error) 
 
 	var attributes uint32 = ffi.FspFSAttributeUmNoReparsePointsDirCheck
 	attributes |= ffi.FspFSAttributeCasePreservedNames
-
+	fs.mountpoint = mountpoint
 	fileSystem, err := ffi.Mount(
 		fs,
 		mountpoint,
@@ -666,7 +673,13 @@ func (fs *FileSystem) createHandle(ctx context.Context, name string, createOptio
 		component = *leafName
 	}
 
-	handle := fs.openFiles.createHandle(parent, component, node, shareMask)
+	handle := fs.openFiles.createHandle(openedNode{
+		parent:     parent,
+		name:       component,
+		node:       node,
+		shareMask:  shareMask,
+		winfspPath: name,
+	})
 	toWinFSPFileInfo(&attributes, info)
 	return handle, nil
 }
@@ -700,7 +713,121 @@ func (fs *FileSystem) Open(ref *ffi.FileSystemRef, name string, createOptions, g
 	if err != nil {
 		return 0, err
 	}
+	if node, ok := fs.getDetachingNode(name); ok {
+		// Request made by NotifyRemoval(). Refer to the file that has
+		// been removed, as opposed to its replacement.
+		var attributes virtual.Attributes
+		node.GetNode().VirtualGetAttributes(ctx, AttributesMaskForWinFSPAttr, &attributes)
+		toWinFSPFileInfo(&attributes, info)
+		return fs.openFiles.createHandle(openedNode{
+			node:       node,
+			winfspPath: name,
+			detached:   true,
+		}), nil
+	}
 	return fs.createHandle(ctx, name, createOptions, grantedAccess, 0, info)
+}
+
+// getDetachingNode returns the file whose path is being released, if the
+// current request originates from the call to NotifyRemoval() that is
+// releasing it.
+func (fs *FileSystem) getDetachingNode(name string) (virtual.DirectoryChild, bool) {
+	node, ok := fs.openFiles.getDetachingNode(name)
+	if !ok || ffi.FileSystemOperationProcessId() != windows.GetCurrentProcessId() {
+		return virtual.DirectoryChild{}, false
+	}
+	return node, true
+}
+
+// fileRenameInfo corresponds to FILE_RENAME_INFO, with space for a file
+// name that is long enough to hold any path accepted by Windows.
+type fileRenameInfo struct {
+	Flags          uint32
+	RootDirectory  windows.Handle
+	FileNameLength uint32
+	FileName       [windows.MAX_LONG_PATH]uint16
+}
+
+// NotifyRemoval must be called when a file is removed from a directory
+// by means other than WinFSP. It can be registered as a removal notifier
+// against the handle allocator of the file system.
+//
+// WinFSP identifies files by path. As long as a file is opened or mapped
+// into memory, files that are subsequently created at the same path
+// share its cached pages. This causes processes that map the new file
+// into memory to observe the contents of the old one. Windows may also
+// keep files in this state after all processes have released them.
+//
+// Prevent this by asking WinFSP to rename the old file to a path that is
+// never reused. This immediately releases the original path, while
+// existing handles and mappings continue to refer to the old file.
+// Deleting the old file through WinFSP is not an option, as Windows does
+// not permit deleting files that are mapped into memory.
+//
+// This has no effect on files that were opened without
+// FILE_SHARE_DELETE, as Windows does not permit renaming those.
+func (fs *FileSystem) NotifyRemoval(parentInodeNumber uint64, name path.Component) {
+	ctx, err := fs.createContext()
+	if err != nil {
+		return
+	}
+	for parent := range fs.openFiles.getParentsForName(name) {
+		var attributes virtual.Attributes
+		parent.VirtualGetAttributes(ctx, virtual.AttributesMaskInodeNumber, &attributes)
+		if attributes.GetInodeNumber() == parentInodeNumber {
+			if file, ok := fs.openFiles.detachNodes(parent, name); ok {
+				fs.releasePath(file)
+			}
+		}
+	}
+}
+
+func (fs *FileSystem) releasePath(file openedNode) {
+	fs.detachLock.Lock()
+	defer fs.detachLock.Unlock()
+	fs.openFiles.setDetachingNode(file.winfspPath, file.node)
+	defer fs.openFiles.clearDetachingNode(file.winfspPath)
+
+	fs.detachedFiles++
+	oldPath, err := fs.getFullPath(file.winfspPath)
+	if err != nil {
+		return
+	}
+	newPath, err := fs.getFullPath(fmt.Sprintf(`\.removed-%d`, fs.detachedFiles))
+	if err != nil {
+		return
+	}
+
+	handle, err := windows.CreateFile(
+		&oldPath[0],
+		windows.DELETE,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		/* sa = */ nil,
+		windows.OPEN_EXISTING,
+		windows.FILE_FLAG_OPEN_REPARSE_POINT,
+		/* templatefile = */ 0)
+	if err != nil {
+		return
+	}
+	defer windows.CloseHandle(handle)
+	var info fileRenameInfo
+	info.FileNameLength = uint32(copy(info.FileName[:len(info.FileName)-1], newPath[:len(newPath)-1]) * 2)
+	windows.SetFileInformationByHandle(
+		handle,
+		windows.FileRenameInfo,
+		(*byte)(unsafe.Pointer(&info)),
+		uint32(unsafe.Sizeof(info)))
+}
+
+// getFullPath converts a path inside the file system to an absolute path
+// that can be provided to Windows API functions.
+func (fs *FileSystem) getFullPath(winfspPath string) ([]uint16, error) {
+	fullPath := fs.mountpoint + winfspPath
+	if !strings.HasPrefix(fullPath, `\\`) {
+		// Permit paths longer than MAX_PATH.
+		fullPath = `\\?\` + fullPath
+	}
+	return windows.UTF16FromString(fullPath)
 }
 
 func (fs *FileSystem) Close(ref *ffi.FileSystemRef, handle uintptr) {
@@ -1084,10 +1211,15 @@ func (fs *FileSystem) Cleanup(ref *ffi.FileSystemRef, handle uintptr, name strin
 	// rename, so the handle record and WinFSP's name agree; but combining
 	// the post-rename name from WinFSP with a stale open-time parent would
 	// try to remove the wrong entry.
-	if cleanupFlags&ffi.FspCleanupDelete != 0 && openNode.parent != nil {
+	// Handles whose directory entry has already been removed must not
+	// cause any file that was created in its place to be removed.
+	if cleanupFlags&ffi.FspCleanupDelete != 0 && openNode.parent != nil && !openNode.detached {
 		directory, _ := openNode.node.GetPair()
 		isDirectory := directory != nil
 		openNode.parent.VirtualRemove(ctx, openNode.name, isDirectory, !isDirectory)
+		// WinFSP already released the path, meaning there is no need
+		// to do so explicitly.
+		fs.openFiles.detachNodes(openNode.parent, openNode.name)
 	}
 }
 
@@ -1139,7 +1271,9 @@ func (fs *FileSystem) GetSecurityByName(ref *ffi.FileSystemRef, name string, fla
 	if err != nil {
 		return 0, nil, err
 	}
-	if leafName == nil {
+	if node, ok := fs.getDetachingNode(name); ok {
+		node.GetNode().VirtualGetAttributes(ctx, AttributesMaskForWinFSPAttr, &attributes)
+	} else if leafName == nil {
 		fs.rootDirectory.VirtualGetAttributes(ctx, AttributesMaskForWinFSPAttr, &attributes)
 	} else {
 		parent, failedOnSymlink, err := fs.resolveDirectory(ctx, parentName)
@@ -1202,7 +1336,16 @@ func (fs *FileSystem) Rename(ref *ffi.FileSystemRef, handle uintptr, source, tar
 		return err
 	}
 	if openNode.parent == nil {
+		if openNode.detached {
+			// Request made by NotifyRemoval(). The file has
+			// already been removed from its directory, meaning
+			// that only WinFSP needs to rename it.
+			return nil
+		}
 		return windows.STATUS_INVALID_PARAMETER
+	}
+	if openNode.detached {
+		return windows.STATUS_OBJECT_NAME_NOT_FOUND
 	}
 
 	_, sourceLeafName, err := parsePath(source)
@@ -1225,6 +1368,7 @@ func (fs *FileSystem) Rename(ref *ffi.FileSystemRef, handle uintptr, source, tar
 	}
 
 	// Check if target exists and handle replaceIfExist.
+	replacesExistingNode := false
 	var attributes virtual.Attributes
 	if existingNode, status := targetParent.VirtualLookup(ctx, *targetLeafName, virtual.AttributesMaskFileType, &attributes); status == virtual.StatusOK {
 		if existingNode == openNode.node {
@@ -1237,6 +1381,7 @@ func (fs *FileSystem) Rename(ref *ffi.FileSystemRef, handle uintptr, source, tar
 			if !replaceIfExist {
 				return windows.STATUS_OBJECT_NAME_COLLISION
 			}
+			replacesExistingNode = true
 		}
 	}
 
@@ -1248,7 +1393,12 @@ func (fs *FileSystem) Rename(ref *ffi.FileSystemRef, handle uintptr, source, tar
 	if _, _, status := openNode.parent.VirtualRename(ctx, openNode.name, targetParent, *targetLeafName); status != virtual.StatusOK {
 		return toNTStatus(status)
 	}
-	fs.openFiles.updateLocationAfterRename(openNode.node, openNode.parent, openNode.name, targetParent, *targetLeafName)
+	if replacesExistingNode {
+		// Handles of the file that got replaced must not affect the
+		// file that has taken its place.
+		fs.openFiles.detachNodes(targetParent, *targetLeafName)
+	}
+	fs.openFiles.updateLocationAfterRename(openNode.node, openNode.parent, openNode.name, targetParent, *targetLeafName, target)
 	return nil
 }
 
@@ -1468,6 +1618,9 @@ func (fs *FileSystem) SetReparsePoint(ref *ffi.FileSystemRef, handle uintptr, na
 	if node.parent == nil {
 		// This is the root folder. We can't set a reparse point for this.
 		return windows.STATUS_INVALID_PARAMETER
+	}
+	if node.detached {
+		return windows.STATUS_OBJECT_NAME_NOT_FOUND
 	}
 
 	if len(buffer) < int(unsafe.Sizeof(windowsext.REPARSE_DATA_BUFFER{})) {
