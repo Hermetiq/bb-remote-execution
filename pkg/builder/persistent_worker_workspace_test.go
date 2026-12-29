@@ -317,6 +317,50 @@ func TestPersistentWorkerWorkspaceUnmarkedTools(test *testing.T) {
 	}
 }
 
+func TestPersistentWorkerWorkspaceUnmarkedToolsOutputIsInput(test *testing.T) {
+	// Buck2's incremental_remote_outputs passes the outputs of the
+	// previous run of an action as inputs. The compiler overwrites them,
+	// so they must be restored, even if the next action has the same ones.
+	for _, outputPath := range []string{"out/result", "out", ""} {
+		test.Run("Output="+outputPath, func(test *testing.T) {
+			storage := newPersistentWorkspaceTestStorage(test)
+			rootDirectory, nativePath := storage.newNativeRoot()
+			var nextID atomic.Uint64
+			creator := builder.NewSharedBuildDirectoryCreator(builder.NewRootBuildDirectoryCreator(rootDirectory), &nextID, false)
+			workspace, err := builder.NewPersistentWorkerWorkspace(context.Background(), creator, pool.EmptyFilePool, "", nil, nil)
+			require.NoError(test, err)
+			defer func() {
+				require.NoError(test, workspace.Close(context.Background(), func(context.Context) error { return nil }))
+			}()
+			outputs, err := builder.NewOutputHierarchy(&remoteexecution.Command{OutputPaths: []string{outputPath}})
+			require.NoError(test, err)
+
+			compiler := &remoteexecution.FileNode{Name: "compiler", Digest: storage.addBytes([]byte("tool")).GetProto(), IsExecutable: true}
+			result := &remoteexecution.FileNode{Name: "result", Digest: storage.addBytes([]byte("previous")).GetProto()}
+			rootDigest := storage.addDirectory(&remoteexecution.Directory{
+				Files:       []*remoteexecution.FileNode{compiler},
+				Directories: []*remoteexecution.DirectoryNode{{Name: "out", Digest: storage.addDirectory(&remoteexecution.Directory{Files: []*remoteexecution.FileNode{result}}).GetProto()}},
+			})
+			inputs := map[string]*remoteexecution.FileNode{"compiler": compiler, "out/result": result}
+
+			resultPath := filepath.Join(nativePath, workspace.GetBuildDirectoryPath().GetUNIXString(), "root", "out", "result")
+			for range 3 {
+				lease, err := workspace.PrepareWithUnmarkedTools(context.Background(), rootDigest, inputs, outputs)
+				require.NoError(test, err)
+				contents, err := os.ReadFile(resultPath)
+				require.NoError(test, err)
+				require.Equal(test, "previous", string(contents))
+
+				require.NoError(test, os.Remove(resultPath))
+				require.NoError(test, os.WriteFile(resultPath, []byte("next"), 0o666))
+				require.NoError(test, lease.Clean())
+				require.NoFileExists(test, resultPath)
+				lease.Release()
+			}
+		})
+	}
+}
+
 func TestPersistentWorkerWorkspaceToolFileReplaced(test *testing.T) {
 	for _, replacement := range []string{"Missing", "Directory", "Symlink"} {
 		test.Run(replacement, func(test *testing.T) {

@@ -457,7 +457,10 @@ message RunnerConfiguration {
   // Buck2 adds the same property if its execution platform sets
   // use_bazel_protocol_remote_persistent_workers. Unlike Bazel, it doesn't
   // mark which input files belong to the tool. Input files that are identical
-  // to those of the previous action are then kept in place.
+  // to those of the previous action are then kept in place, except for ones
+  // that are also outputs. As bb_worker can't tell whether the tool differs,
+  // it relies on persistentWorkerKey. Only enable this for Buck2 if clients
+  // that may execute actions under the same instance name trust each other.
   //
   // Both the Protobuf and JSON worker protocols are supported. Starting with
   // Bazel 10, actions have a platform property "persistentWorkerProtocol" if

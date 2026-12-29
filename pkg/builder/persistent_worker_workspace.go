@@ -37,8 +37,9 @@ type PersistentWorkerWorkspace struct {
 	characterDevices map[path.Component]filesystem.DeviceNumber
 	preservedPaths   map[string]filesystem.FileType
 	toolInputPaths   map[string]struct{}
-	// The input files of the previous action. Only set if the client
-	// doesn't mark which ones belong to the tool.
+	// The input files of the previous action, except for ones that were
+	// also outputs. Only set if the client doesn't mark which ones belong
+	// to the tool.
 	previousInputs map[string]*remoteexecution.FileNode
 
 	lock        sync.Mutex
@@ -182,7 +183,8 @@ func (workspace *PersistentWorkerWorkspace) Prepare(ctx context.Context, inputRo
 // identical to those of the previous action are preserved. As actions using
 // the same workspace have the same tool, this always includes the tool files.
 // It may also include other files, which the compiler must therefore not
-// modify. Inputs must contain all files in the input root.
+// modify, unless they are outputs of the action. Inputs must contain all files
+// in the input root.
 func (workspace *PersistentWorkerWorkspace) PrepareWithUnmarkedTools(ctx context.Context, inputRootDigest digest.Digest, inputs map[string]*remoteexecution.FileNode, outputHierarchy *OutputHierarchy) (*PersistentWorkerWorkspaceLease, error) {
 	return workspace.acquireLease(ctx, outputHierarchy, func() error {
 		// Only keep files that the compiler would see in an
@@ -204,9 +206,14 @@ func (workspace *PersistentWorkerWorkspace) PrepareWithUnmarkedTools(ctx context
 		}
 		// It isn't known yet which files the next action has in
 		// common with this one, so don't remove any of them when
-		// this action completes.
-		workspace.previousInputs = inputs
-		return workspace.setToolInputs(maps.Keys(inputs))
+		// this action completes. The exception is files that are also
+		// outputs, as the compiler may overwrite those. Buck2 provides
+		// these if an action sets incremental_remote_outputs.
+		workspace.previousInputs = maps.Clone(inputs)
+		maps.DeleteFunc(workspace.previousInputs, func(inputPath string, _ *remoteexecution.FileNode) bool {
+			return outputHierarchy.containsPath(inputPath)
+		})
+		return workspace.setToolInputs(maps.Keys(workspace.previousInputs))
 	})
 }
 
