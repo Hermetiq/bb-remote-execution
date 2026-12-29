@@ -13,17 +13,15 @@ import (
 // PersistentWorkerProcess spawns and manages a worker process.
 type PersistentWorkerProcess struct {
 	command       *exec.Cmd
+	processGroup  *persistentWorkerProcessGroup
 	adapter       PersistentWorkerAdapter
 	stdin         *os.File
 	stdout        *os.File
 	executionLock sync.Mutex
 	stopOnce      sync.Once
 	stopError     error
-	// Processes started by the worker that left its process group, and
-	// were killed by stop().
-	escapedProcessIDs []int
-	waitError         error
-	done              chan struct{}
+	waitError     error
+	done          chan struct{}
 }
 
 // ErrWorkerExitedBeforeRequest is returned by Execute when no part of the
@@ -58,24 +56,25 @@ func StartPersistentWorkerProcess(command *exec.Cmd, adapterFactory PersistentWo
 	defer stdoutWriter.Close()
 	command.Stdin = stdinReader
 	command.Stdout = stdoutWriter
-	configurePersistentWorkerCommand(command)
-	if err := command.Start(); err != nil {
+	processGroup, err := startPersistentWorkerCommand(command)
+	if err != nil {
 		stdinWriter.Close()
 		stdoutReader.Close()
 		return nil, err
 	}
 
 	process := &PersistentWorkerProcess{
-		command: command,
-		adapter: adapterFactory(stdinWriter, stdoutReader, maximumResponseSizeBytes),
-		stdin:   stdinWriter,
-		stdout:  stdoutReader,
-		done:    make(chan struct{}),
+		command:      command,
+		processGroup: processGroup,
+		adapter:      adapterFactory(stdinWriter, stdoutReader, maximumResponseSizeBytes),
+		stdin:        stdinWriter,
+		stdout:       stdoutReader,
+		done:         make(chan struct{}),
 	}
 	go func() {
 		process.waitError = command.Wait()
 		process.stop()
-		waitForPersistentWorkerChildren(command.Process, process.escapedProcessIDs)
+		processGroup.wait(command.Process)
 		close(process.done)
 	}()
 	return process, nil
@@ -134,9 +133,7 @@ func (process *PersistentWorkerProcess) stop() {
 	process.stopOnce.Do(func() {
 		process.stdin.Close()
 		process.stdout.Close()
-		var err error
-		process.escapedProcessIDs, err = killPersistentWorkerProcess(process.command.Process)
-		if err != nil && !errors.Is(err, os.ErrProcessDone) {
+		if err := process.processGroup.kill(process.command.Process); err != nil && !errors.Is(err, os.ErrProcessDone) {
 			process.stopError = err
 		}
 	})

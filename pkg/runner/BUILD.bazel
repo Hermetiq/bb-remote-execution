@@ -171,6 +171,9 @@ go_test(
         "@rules_go//go/platform:solaris": [
             "persistent_worker_process_children_test.go",
         ],
+        "@rules_go//go/platform:windows": [
+            "persistent_worker_process_children_windows_test.go",
+        ],
         "//conditions:default": [],
     }),
     data = ["//pkg/runner/testdata/fake_worker"],
@@ -243,6 +246,9 @@ go_test(
         ],
         "@rules_go//go/platform:solaris": [
             "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:windows": [
+            "@org_golang_x_sys//windows",
         ],
         "//conditions:default": [],
     }),
