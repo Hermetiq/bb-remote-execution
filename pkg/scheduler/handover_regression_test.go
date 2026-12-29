@@ -237,6 +237,9 @@ func TestHandoverResolvesAmbiguousTransfer(t *testing.T) {
 		{name: "confirmed rejection resumes old leader", casError: true, rejected: true},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
+			// If leadership is not transferred, the candidate waits
+			// until the leader can no longer do so.
+			t.Parallel()
 			oldEndpoints, newEndpoints := handoverTestEndpoints("old"), handoverTestEndpoints("new")
 			oldGate := scheduler.NewLeaderGate(newHandoverTestQueue(), nil, scheduler.GateRoleLeader, oldEndpoints)
 			newGate := scheduler.NewLeaderGate(newHandoverTestQueue(), nil, scheduler.GateRoleFollower, oldEndpoints)
@@ -966,4 +969,51 @@ func TestExecuteTakeOverSucceedsWithSlowCAS(t *testing.T) {
 	require.True(t, casStarted.Load(), "leader must have attempted the TransferLeadership CAS")
 	require.Equal(t, scheduler.GateRoleLeader, newGate.Role(), "candidate must activate the restored queue")
 	require.Equal(t, scheduler.GateRoleRetired, oldGate.Role(), "old leader must retire onto the living candidate")
+}
+
+// TestExecuteTakeOverStreamBreaksDuringCAS checks that the candidate doesn't
+// give up if its connection to the leader is lost while leadership is being
+// transferred. The transfer is not canceled in that case. Had the candidate
+// exited, the old leader would have retired onto it.
+func TestExecuteTakeOverStreamBreaksDuringCAS(t *testing.T) {
+	oldEndpoints, newEndpoints := handoverTestEndpoints("old"), handoverTestEndpoints("new")
+	oldGate := scheduler.NewLeaderGate(newHandoverTestQueue(), nil, scheduler.GateRoleLeader, oldEndpoints)
+	restoreHandoverTestOperation(t, oldGate.BuildQueue())
+	newGate := scheduler.NewLeaderGate(newHandoverTestQueue(), nil, scheduler.GateRoleFollower, oldEndpoints)
+
+	candidateCtx, breakStream := context.WithCancel(context.Background())
+	defer breakStream()
+	candidateReadLease := make(chan struct{})
+	var readOnce sync.Once
+	var casCommitted atomic.Bool
+	oldCoordinator := &transferCoordinatorClient{
+		transfer: func(context.Context, *coordinator.TransferLeadershipRequest) (*coordinator.TransferLeadershipResponse, error) {
+			// Only commit after the candidate has observed that
+			// the old leader still holds the Lease.
+			breakStream()
+			select {
+			case <-candidateReadLease:
+			case <-time.After(5 * time.Second):
+				return nil, status.Error(codes.DeadlineExceeded, "Candidate did not read the Lease")
+			}
+			casCommitted.Store(true)
+			return &coordinator.TransferLeadershipResponse{NewEpoch: 8}, nil
+		},
+	}
+	newCoordinator := &transferCoordinatorClient{
+		get: func(context.Context) (*coordinator.WatchResponse, error) {
+			if casCommitted.Load() {
+				return &coordinator.WatchResponse{Role: coordinator.Role_LEADER, Leader: newEndpoints, LeaseEpoch: 8}, nil
+			}
+			readOnce.Do(func() { close(candidateReadLease) })
+			return &coordinator.WatchResponse{Role: coordinator.Role_FOLLOWER, Leader: oldEndpoints, LeaseEpoch: 7}, nil
+		},
+	}
+	conn := testGRPCConnection(t, func(server *grpc.Server) {
+		schedulerhandover.RegisterHandoverServer(server, scheduler.NewHandoverServer(oldGate, oldCoordinator, scheduler.DefaultHandoverPeerTimeout))
+	})
+
+	require.NoError(t, scheduler.ExecuteTakeOver(candidateCtx, newGate, func(string) (grpc.ClientConnInterface, error) { return conn, nil }, newCoordinator, newEndpoints, oldEndpoints, 7, scheduler.DefaultHandoverPeerTimeout))
+	require.Equal(t, scheduler.GateRoleLeader, newGate.Role())
+	require.Eventually(t, func() bool { return oldGate.Role() == scheduler.GateRoleRetired }, 5*time.Second, time.Millisecond)
 }

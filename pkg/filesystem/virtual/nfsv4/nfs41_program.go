@@ -135,7 +135,7 @@ func (p *nfs41Program) leave() {
 	p.clientsLock.Unlock()
 }
 
-func (nfs41Program) NfsV4Nfsproc4Null(ctx context.Context) error {
+func (*nfs41Program) NfsV4Nfsproc4Null(ctx context.Context) error {
 	return nil
 }
 
@@ -2074,9 +2074,8 @@ func (s *sequenceState) opLock(args *nfsv4.Lock4args) nfsv4.Lock4res {
 		}
 
 		lockOwner := locker.OpenOwner.LockOwner.Owner
-		lockOwnerKey := string(lockOwner)
 		var ok bool
-		los, ok = cis.lockOwnersByOwner[lockOwnerKey]
+		los, ok = cis.lockOwnersByOwner[string(lockOwner)]
 		if !ok {
 			los = &nfs41LockOwnerState{
 				clientIncarnation: cis,

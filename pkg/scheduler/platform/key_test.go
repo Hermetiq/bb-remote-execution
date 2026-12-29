@@ -43,6 +43,33 @@ func TestKey(t *testing.T) {
 		}, k.GetPlatformQueueName())
 	})
 
+	t.Run("EscapedCharacters", func(t *testing.T) {
+		// The platform string is used as a Prometheus metric
+		// label. Queries that autoscale workers match it
+		// exactly, using the output of json.Marshal(). That
+		// escapes some characters that protojson does not.
+		platformMessage := &remoteexecution.Platform{
+			Properties: []*remoteexecution.Platform_Property{
+				{
+					Name:  "args",
+					Value: "a&b <c> \"d\" \\ \u00e9 \u2028",
+				},
+			},
+		}
+		k, err := platform.NewKey(digest.EmptyInstanceName, platformMessage)
+		require.NoError(t, err)
+
+		require.Equal(
+			t,
+			`{"properties":[{"name":"args","value":"a\u0026b \u003cc\u003e \"d\" \\ é \u2028"}]}`,
+			k.GetPlatformString(),
+		)
+		testutil.RequireEqualProto(t, &buildqueuestate.PlatformQueueName{
+			InstanceNamePrefix: "",
+			Platform:           platformMessage,
+		}, k.GetPlatformQueueName())
+	})
+
 	t.Run("InvalidPropertiesOrder", func(t *testing.T) {
 		// Platform properties must be provided in sorted order,
 		// as the encoding is ambiguous otherwise.

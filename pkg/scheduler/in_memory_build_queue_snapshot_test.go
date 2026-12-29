@@ -1233,3 +1233,355 @@ func TestInMemoryBuildQueueRestoreWorkerRemovalMetricsBalanced(t *testing.T) {
 		require.Equal(t, float64(1), removed)
 	})
 }
+
+// newBuildQueueAndClockForRestoreTest is like newBuildQueueForRestoreTest,
+// but also returns the mock clock so callers can set expectations on
+// non-Now methods such as NewTimer for blocking Synchronize flows.
+func newBuildQueueAndClockForRestoreTest(t *testing.T, now *time.Time, sizeClasses []uint32) (*scheduler.InMemoryBuildQueue, *mock.MockClock) {
+	t.Helper()
+	ctrl := gomock.NewController(t)
+	clock := mock.NewMockClock(ctrl)
+	clock.EXPECT().Now().DoAndReturn(func() time.Time { return *now }).AnyTimes()
+	bq := scheduler.NewInMemoryBuildQueue(nil, clock, nil, &buildQueueConfigurationForTesting, nil,
+		allowAllAuthorizer, allowAllAuthorizer, allowAllAuthorizer, allowAllAuthorizer)
+	require.NoError(t, bq.RegisterPredeclaredPlatformQueue(
+		util.Must(digest.NewInstanceName("main")), platformForTesting, nil, 0, 0, sizeClasses,
+	))
+	return bq, clock
+}
+
+func listWorkersForRestoreTest(t *testing.T, bq *scheduler.InMemoryBuildQueue, sizeClass uint32) *buildqueuestate.ListWorkersResponse {
+	t.Helper()
+	resp, err := bq.ListWorkers(context.Background(), &buildqueuestate.ListWorkersRequest{
+		Filter: &buildqueuestate.ListWorkersRequest_Filter{
+			Type: &buildqueuestate.ListWorkersRequest_Filter_All{
+				All: &buildqueuestate.SizeClassQueueName{
+					PlatformQueueName: &buildqueuestate.PlatformQueueName{
+						InstanceNamePrefix: "main",
+						Platform:           platformForTesting,
+					},
+					SizeClass: sizeClass,
+				},
+			},
+		},
+		PageSize: 1000,
+	})
+	require.NoError(t, err)
+	return resp
+}
+
+func terminatingWorker(id map[string]string) *schedulerstate.TerminatingWorkerSnapshot {
+	return &schedulerstate.TerminatingWorkerSnapshot{WorkerId: id}
+}
+
+// TestInMemoryBuildQueueRestoreTerminatingExecutingWorkerDrained verifies
+// that a worker restored from an executing task it was terminating for is
+// reported as drained, proving the per-worker terminating flag survived the
+// handover.
+func TestInMemoryBuildQueueRestoreTerminatingExecutingWorkerDrained(t *testing.T) {
+	now := time.Unix(1000, 0)
+	bq := newBuildQueueForRestoreTest(t, &now, []uint32{0})
+	task := snapshotTaskForRestoreTest(remoteexecution.ExecutionStage_EXECUTING)
+	snapshot := snapshotForRestoreTest(0, task)
+	snapshot.PlatformQueues[0].SizeClassQueues[0].TerminatingWorkers = []*schedulerstate.TerminatingWorkerSnapshot{
+		terminatingWorker(task.ExecutingWorkerId),
+	}
+	require.NoError(t, bq.RestoreState(snapshot))
+
+	workers := listWorkersForRestoreTest(t, bq, 0)
+	require.Len(t, workers.Workers, 1)
+	require.True(t, workers.Workers[0].Drained, "executing terminating worker must be drained after restore")
+}
+
+// TestInMemoryBuildQueueRestoreTerminatingIdleWorkerDrained verifies that
+// an idle terminating worker (which has no executing task in the snapshot)
+// is recreated on the candidate and reported as drained.
+func TestInMemoryBuildQueueRestoreTerminatingIdleWorkerDrained(t *testing.T) {
+	now := time.Unix(1000, 0)
+	bq := newBuildQueueForRestoreTest(t, &now, []uint32{0})
+	queuedTask := snapshotTaskForRestoreTest(remoteexecution.ExecutionStage_QUEUED)
+	snapshot := snapshotForRestoreTest(0, queuedTask)
+	idleWorkerID := map[string]string{"id": "idle-terminating"}
+	snapshot.PlatformQueues[0].SizeClassQueues[0].TerminatingWorkers = []*schedulerstate.TerminatingWorkerSnapshot{
+		terminatingWorker(idleWorkerID),
+	}
+	require.NoError(t, bq.RestoreState(snapshot))
+
+	workers := listWorkersForRestoreTest(t, bq, 0)
+	require.Len(t, workers.Workers, 1)
+	require.Equal(t, idleWorkerID, workers.Workers[0].Id)
+	require.True(t, workers.Workers[0].Drained, "idle terminating worker must be drained after restore")
+}
+
+// TestInMemoryBuildQueueRestoreNonTerminatingWorkerNotDrained is a
+// regression guard: a worker restored without a terminating flag must not
+// be reported as drained.
+func TestInMemoryBuildQueueRestoreNonTerminatingWorkerNotDrained(t *testing.T) {
+	now := time.Unix(1000, 0)
+	bq := newBuildQueueForRestoreTest(t, &now, []uint32{0})
+	task := snapshotTaskForRestoreTest(remoteexecution.ExecutionStage_EXECUTING)
+	require.NoError(t, bq.RestoreState(snapshotForRestoreTest(0, task)))
+
+	workers := listWorkersForRestoreTest(t, bq, 0)
+	require.Len(t, workers.Workers, 1)
+	require.False(t, workers.Workers[0].Drained, "non-terminating worker must not be drained")
+}
+
+// TestInMemoryBuildQueueSnapshotTerminatingWorkersRoundTrip verifies that
+// terminating workers (both executing and idle) survive a Snapshot()
+// taken after RestoreState(), so repeated handovers preserve the drain.
+func TestInMemoryBuildQueueSnapshotTerminatingWorkersRoundTrip(t *testing.T) {
+	now := time.Unix(1000, 0)
+	bq := newBuildQueueForRestoreTest(t, &now, []uint32{0})
+	task := snapshotTaskForRestoreTest(remoteexecution.ExecutionStage_EXECUTING)
+	idleWorkerID := map[string]string{"id": "idle-terminating"}
+	snapshot := snapshotForRestoreTest(0, task)
+	snapshot.PlatformQueues[0].SizeClassQueues[0].TerminatingWorkers = []*schedulerstate.TerminatingWorkerSnapshot{
+		terminatingWorker(task.ExecutingWorkerId),
+		terminatingWorker(idleWorkerID),
+	}
+	require.NoError(t, bq.RestoreState(snapshot))
+
+	roundTrip, err := bq.Snapshot()
+	require.NoError(t, err)
+	scq := roundTrip.PlatformQueues[0].SizeClassQueues[0]
+	require.Len(t, scq.TerminatingWorkers, 2)
+	ids := make([]map[string]string, 0, len(scq.TerminatingWorkers))
+	for _, tw := range scq.TerminatingWorkers {
+		ids = append(ids, tw.WorkerId)
+	}
+	require.ElementsMatch(t, []map[string]string{task.ExecutingWorkerId, idleWorkerID}, ids)
+}
+
+// TestInMemoryBuildQueueRestoreTerminatingWorkerMetricsBalanced verifies
+// that a restored terminating worker keeps the
+// created == terminating == removed metric invariant, whether it times
+// out while idle or while still attached to an unadopted executing task.
+func TestInMemoryBuildQueueRestoreTerminatingWorkerMetricsBalanced(t *testing.T) {
+	t.Run("IdleTerminatingWorkerTimeout", func(t *testing.T) {
+		now := time.Unix(1000, 0)
+		instanceName := "terminate-idle-metrics/" + uuid.NewString()
+		bq := newBuildQueueForRestoreTest(t, &now, []uint32{0})
+		require.NoError(t, bq.RegisterPredeclaredPlatformQueue(
+			util.Must(digest.NewInstanceName(instanceName)), platformForTesting, nil, 0, 0, []uint32{0},
+		))
+		snapshot := &schedulerstate.Snapshot{PlatformQueues: []*schedulerstate.PlatformQueueSnapshot{{
+			InstanceNamePrefix: instanceName, Platform: platformForTesting,
+			SizeClassQueues: []*schedulerstate.SizeClassQueueSnapshot{{
+				SizeClass: 0,
+				TerminatingWorkers: []*schedulerstate.TerminatingWorkerSnapshot{
+					terminatingWorker(map[string]string{"id": "idle-terminating"}),
+				},
+			}},
+		}}}
+		require.NoError(t, bq.RestoreState(snapshot))
+		// Advance past WorkerWithNoSynchronizationsTimeout (1m).
+		now = now.Add(2 * time.Minute)
+		bq.ForceCleanup()
+		created, terminating, removed := workerMetricsForRestoreTest(t, instanceName, 0)
+		require.Equal(t, float64(1), created)
+		require.Equal(t, float64(1), terminating)
+		require.Equal(t, float64(1), removed)
+	})
+
+	t.Run("ExecutingTerminatingWorkerTimeout", func(t *testing.T) {
+		now := time.Unix(1000, 0)
+		instanceName := "terminate-exec-metrics/" + uuid.NewString()
+		bq := newBuildQueueForRestoreTest(t, &now, []uint32{0})
+		require.NoError(t, bq.RegisterPredeclaredPlatformQueue(
+			util.Must(digest.NewInstanceName(instanceName)), platformForTesting, nil, 0, 0, []uint32{0},
+		))
+		task := snapshotTaskForRestoreTest(remoteexecution.ExecutionStage_EXECUTING)
+		task.InstanceName = instanceName
+		snapshot := &schedulerstate.Snapshot{PlatformQueues: []*schedulerstate.PlatformQueueSnapshot{{
+			InstanceNamePrefix: instanceName, Platform: platformForTesting,
+			SizeClassQueues: []*schedulerstate.SizeClassQueueSnapshot{{
+				SizeClass: 0,
+				Tasks:     []*schedulerstate.TaskSnapshot{task},
+				TerminatingWorkers: []*schedulerstate.TerminatingWorkerSnapshot{
+					terminatingWorker(task.ExecutingWorkerId),
+				},
+			}},
+		}}}
+		require.NoError(t, bq.RestoreState(snapshot))
+		// Advance past the default WorkerAdoptionTimeout (15s).
+		now = now.Add(16 * time.Second)
+		bq.ForceCleanup()
+		created, terminating, removed := workerMetricsForRestoreTest(t, instanceName, 0)
+		require.Equal(t, float64(1), created)
+		require.Equal(t, float64(1), terminating)
+		require.Equal(t, float64(1), removed)
+	})
+}
+
+// TestInMemoryBuildQueueRestoreRejectsDuplicateTerminatingWorker verifies
+// that the restore validator rejects a snapshot listing the same
+// terminating worker twice in one size class queue.
+func TestInMemoryBuildQueueRestoreRejectsDuplicateTerminatingWorker(t *testing.T) {
+	now := time.Unix(1000, 0)
+	bq := newBuildQueueForRestoreTest(t, &now, []uint32{0})
+	task := snapshotTaskForRestoreTest(remoteexecution.ExecutionStage_EXECUTING)
+	snapshot := snapshotForRestoreTest(0, task)
+	snapshot.PlatformQueues[0].SizeClassQueues[0].TerminatingWorkers = []*schedulerstate.TerminatingWorkerSnapshot{
+		terminatingWorker(task.ExecutingWorkerId),
+		terminatingWorker(task.ExecutingWorkerId),
+	}
+	require.Equal(t, codes.FailedPrecondition, status.Code(bq.RestoreState(snapshot)))
+}
+
+// TestInMemoryBuildQueueRestoreRejectsNilTerminatingWorker verifies that
+// a nil entry in the terminating workers list is rejected.
+func TestInMemoryBuildQueueRestoreRejectsNilTerminatingWorker(t *testing.T) {
+	now := time.Unix(1000, 0)
+	bq := newBuildQueueForRestoreTest(t, &now, []uint32{0})
+	snapshot := snapshotForRestoreTest(0)
+	snapshot.PlatformQueues[0].SizeClassQueues[0].TerminatingWorkers = []*schedulerstate.TerminatingWorkerSnapshot{nil}
+	require.Equal(t, codes.InvalidArgument, status.Code(bq.RestoreState(snapshot)))
+}
+
+// TestInMemoryBuildQueueRestoreTerminatingWorkerRemovedSizeClassNotTransplanted
+// verifies that an idle terminating worker in a size class removed by the
+// candidate's configuration is not recreated in the replacement queue,
+// mirroring the existing behavior for drains.
+func TestInMemoryBuildQueueRestoreTerminatingWorkerRemovedSizeClassNotTransplanted(t *testing.T) {
+	now := time.Unix(1000, 0)
+	bq := newBuildQueueForRestoreTest(t, &now, []uint32{1, 2})
+	snapshot := &schedulerstate.Snapshot{PlatformQueues: []*schedulerstate.PlatformQueueSnapshot{{
+		InstanceNamePrefix: "main", Platform: platformForTesting,
+		SizeClassQueues: []*schedulerstate.SizeClassQueueSnapshot{{
+			SizeClass: 4,
+			TerminatingWorkers: []*schedulerstate.TerminatingWorkerSnapshot{
+				terminatingWorker(map[string]string{"id": "idle-terminating"}),
+			},
+		}},
+	}}}
+	require.NoError(t, bq.RestoreState(snapshot))
+	workers := listWorkersForRestoreTest(t, bq, 2)
+	require.Empty(t, workers.Workers, "idle terminating worker must not be transplanted into the replacement size class")
+}
+
+// TestInMemoryBuildQueueRestoreTerminatingExecutingWorkerDoesNotReceiveNewTask
+// is the end-to-end repro for the bug: a worker marked terminating before a
+// handover must not receive a queued task after completing the task it was
+// executing at snapshot time.
+func TestInMemoryBuildQueueRestoreTerminatingExecutingWorkerDoesNotReceiveNewTask(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	now := time.Unix(1000, 0)
+	bq, clock := newBuildQueueAndClockForRestoreTest(t, &now, []uint32{0})
+
+	executingTask := snapshotTaskForRestoreTest(remoteexecution.ExecutionStage_EXECUTING)
+	queuedTask := snapshotTaskForRestoreTest(remoteexecution.ExecutionStage_QUEUED)
+	queuedTask.Operations[0].Name = "queued"
+	queuedTask.DesiredState.ActionDigest.Hash = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	snapshot := snapshotForRestoreTest(0, executingTask, queuedTask)
+	snapshot.PlatformQueues[0].SizeClassQueues[0].TerminatingWorkers = []*schedulerstate.TerminatingWorkerSnapshot{
+		terminatingWorker(executingTask.ExecutingWorkerId),
+	}
+	require.NoError(t, bq.RestoreState(snapshot))
+
+	// The worker reports completion of the task it was executing. Because it
+	// is terminating, getNextTask must treat it as drained and block on the
+	// idle synchronization interval instead of assigning the queued task.
+	timer := mock.NewMockTimer(ctrl)
+	wakeup := make(chan time.Time, 1)
+	clock.EXPECT().NewTimer(time.Minute).Return(timer, wakeup)
+	timer.EXPECT().Stop().Return(true)
+	now = now.Add(time.Second)
+
+	type syncResult struct {
+		resp *remoteworker.SynchronizeResponse
+		err  error
+	}
+	completeResult := make(chan syncResult, 1)
+	go func() {
+		resp, err := bq.Synchronize(context.Background(), &remoteworker.SynchronizeRequest{
+			InstanceNamePrefix: "main", Platform: platformForTesting, SizeClass: 0,
+			WorkerId: executingTask.ExecutingWorkerId,
+			CurrentState: &remoteworker.CurrentState{WorkerState: &remoteworker.CurrentState_Executing_{
+				Executing: &remoteworker.CurrentState_Executing{
+					ActionDigest: executingTask.DesiredState.ActionDigest,
+					ExecutionState: &remoteworker.CurrentState_Executing_Completed{
+						Completed: &remoteexecution.ExecuteResponse{Result: &remoteexecution.ActionResult{}},
+					},
+				},
+			}},
+		})
+		completeResult <- syncResult{resp, err}
+	}()
+	wakeup <- now
+	select {
+	case r := <-completeResult:
+		require.NoError(t, r.err)
+		require.NotNil(t, r.resp.DesiredState.GetIdle(), "terminating worker must go idle, not receive a new task")
+	case <-time.After(5 * time.Second):
+		t.Fatal("completion Synchronize did not return")
+	}
+
+	// The queued task must still be available for a non-terminating worker.
+	response, err := bq.Synchronize(context.Background(), &remoteworker.SynchronizeRequest{
+		InstanceNamePrefix: "main", Platform: platformForTesting, SizeClass: 0,
+		WorkerId:     map[string]string{"id": "replacement-worker"},
+		CurrentState: &remoteworker.CurrentState{WorkerState: &remoteworker.CurrentState_Idle{Idle: &emptypb.Empty{}}},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, response.DesiredState.GetExecuting())
+	require.Equal(t, queuedTask.DesiredState.ActionDigest.Hash, response.DesiredState.GetExecuting().ActionDigest.Hash)
+}
+
+// TestInMemoryBuildQueueRestoreTerminatingIdleWorkerDoesNotReceiveNewTask
+// verifies that an idle terminating worker recreated by RestoreState does
+// not pick up a queued task on its first Synchronize; the task goes to a
+// non-terminating worker instead.
+func TestInMemoryBuildQueueRestoreTerminatingIdleWorkerDoesNotReceiveNewTask(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	now := time.Unix(1000, 0)
+	bq, clock := newBuildQueueAndClockForRestoreTest(t, &now, []uint32{0})
+
+	queuedTask := snapshotTaskForRestoreTest(remoteexecution.ExecutionStage_QUEUED)
+	terminatingID := map[string]string{"id": "idle-terminating"}
+	snapshot := snapshotForRestoreTest(0, queuedTask)
+	snapshot.PlatformQueues[0].SizeClassQueues[0].TerminatingWorkers = []*schedulerstate.TerminatingWorkerSnapshot{
+		terminatingWorker(terminatingID),
+	}
+	require.NoError(t, bq.RestoreState(snapshot))
+
+	// The terminating worker synchronizes while idle. It must be drained and
+	// block on the idle synchronization interval, not receive the queued task.
+	timer := mock.NewMockTimer(ctrl)
+	wakeup := make(chan time.Time, 1)
+	clock.EXPECT().NewTimer(time.Minute).Return(timer, wakeup)
+	timer.EXPECT().Stop().Return(true)
+	now = now.Add(time.Second)
+
+	type syncResult struct {
+		resp *remoteworker.SynchronizeResponse
+		err  error
+	}
+	completeResult := make(chan syncResult, 1)
+	go func() {
+		resp, err := bq.Synchronize(context.Background(), &remoteworker.SynchronizeRequest{
+			InstanceNamePrefix: "main", Platform: platformForTesting, SizeClass: 0,
+			WorkerId:     terminatingID,
+			CurrentState: &remoteworker.CurrentState{WorkerState: &remoteworker.CurrentState_Idle{Idle: &emptypb.Empty{}}},
+		})
+		completeResult <- syncResult{resp, err}
+	}()
+	wakeup <- now
+	select {
+	case r := <-completeResult:
+		require.NoError(t, r.err)
+		require.NotNil(t, r.resp.DesiredState.GetIdle(), "terminating worker must go idle, not receive a new task")
+	case <-time.After(5 * time.Second):
+		t.Fatal("idle Synchronize did not return")
+	}
+
+	// The queued task must still be available for a non-terminating worker.
+	response, err := bq.Synchronize(context.Background(), &remoteworker.SynchronizeRequest{
+		InstanceNamePrefix: "main", Platform: platformForTesting, SizeClass: 0,
+		WorkerId:     map[string]string{"id": "replacement-worker"},
+		CurrentState: &remoteworker.CurrentState{WorkerState: &remoteworker.CurrentState_Idle{Idle: &emptypb.Empty{}}},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, response.DesiredState.GetExecuting())
+	require.Equal(t, queuedTask.DesiredState.ActionDigest.Hash, response.DesiredState.GetExecuting().ActionDigest.Hash)
+}

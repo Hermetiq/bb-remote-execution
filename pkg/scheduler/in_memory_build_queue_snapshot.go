@@ -154,11 +154,26 @@ func (bq *InMemoryBuildQueue) Snapshot() (*schedulerstate.Snapshot, error) {
 				snapDrains = append(snapDrains, scq.drains[k])
 			}
 
+			terminatingWorkerKeys := make([]string, 0, len(scq.workers))
+			for wKey, w := range scq.workers {
+				if w.terminating {
+					terminatingWorkerKeys = append(terminatingWorkerKeys, string(wKey))
+				}
+			}
+			sort.Strings(terminatingWorkerKeys)
+			snapTerminatingWorkers := make([]*schedulerstate.TerminatingWorkerSnapshot, 0, len(terminatingWorkerKeys))
+			for _, k := range terminatingWorkerKeys {
+				snapTerminatingWorkers = append(snapTerminatingWorkers, &schedulerstate.TerminatingWorkerSnapshot{
+					WorkerId: workerKey(k).getWorkerID(),
+				})
+			}
+
 			snapSCQs = append(snapSCQs, &schedulerstate.SizeClassQueueSnapshot{
-				SizeClass:    scq.sizeClass,
-				MayBeRemoved: scq.mayBeRemoved,
-				Tasks:        snapTasks,
-				Drains:       snapDrains,
+				SizeClass:          scq.sizeClass,
+				MayBeRemoved:       scq.mayBeRemoved,
+				Tasks:              snapTasks,
+				Drains:             snapDrains,
+				TerminatingWorkers: snapTerminatingWorkers,
 			})
 		}
 
@@ -232,6 +247,21 @@ func (bq *InMemoryBuildQueue) validateSnapshotForRestore(snap *schedulerstate.Sn
 						return util.StatusWrap(err, "Failed to marshal drain worker ID pattern")
 					}
 				}
+			}
+
+			seenTerminatingWorkers := map[workerKey]struct{}{}
+			for _, terminatingWorker := range snapSCQ.TerminatingWorkers {
+				if terminatingWorker == nil {
+					return status.Error(codes.InvalidArgument, "Terminating worker snapshot must not be nil")
+				}
+				wKey := newWorkerKey(terminatingWorker.WorkerId)
+				if _, err := json.Marshal(terminatingWorker.WorkerId); err != nil {
+					return util.StatusWrap(err, "Failed to marshal terminating worker ID")
+				}
+				if _, dup := seenTerminatingWorkers[wKey]; dup {
+					return status.Errorf(codes.FailedPrecondition, "Snapshot contains duplicate terminating worker %s", wKey)
+				}
+				seenTerminatingWorkers[wKey] = struct{}{}
 			}
 
 			for _, snapTask := range snapSCQ.Tasks {
@@ -405,6 +435,15 @@ func (bq *InMemoryBuildQueue) RestoreState(snap *schedulerstate.Snapshot) error 
 				}
 			}
 
+			// Terminating workers named by the snapshot. Entries are removed
+			// as they are matched to an executing task's worker, so that any
+			// remaining entry after the task loop identifies an idle
+			// terminating worker that must be recreated.
+			terminatingWorkers := make(map[workerKey]*schedulerstate.TerminatingWorkerSnapshot, len(snapSCQ.TerminatingWorkers))
+			for _, terminatingWorker := range snapSCQ.TerminatingWorkers {
+				terminatingWorkers[newWorkerKey(terminatingWorker.WorkerId)] = terminatingWorker
+			}
+
 			onSmallerSizeClass := len(pq.sizeClassQueues) > 0 && scq != pq.sizeClassQueues[len(pq.sizeClassQueues)-1]
 
 			for _, snapTask := range snapSCQ.Tasks {
@@ -534,6 +573,10 @@ func (bq *InMemoryBuildQueue) RestoreState(snap *schedulerstate.Snapshot) error 
 					}
 					scq.workers[wKey] = w
 					scq.workersCreatedTotal.Inc()
+					if _, terminating := terminatingWorkers[wKey]; terminating {
+						scq.markWorkerTerminating(w)
+						delete(terminatingWorkers, wKey)
+					}
 					w.currentTask = t
 					w.unadopted = true
 					t.currentWorker = w
@@ -556,6 +599,42 @@ func (bq *InMemoryBuildQueue) RestoreState(snap *schedulerstate.Snapshot) error 
 					t.desiredState.Action = nil
 					t.stageChangeWakeup = nil
 					t.initialSizeClassLearner = nil
+				}
+			}
+
+			// Recreate idle terminating workers that have no executing
+			// task in the snapshot. These workers were drained by
+			// TerminateWorkers and must not receive new tasks on the
+			// candidate scheduler. Mirroring drains, an idle terminating
+			// worker in a removed size class is not transplanted onto the
+			// replacement queue.
+			if scq.sizeClass == snapSCQ.SizeClass {
+				remainingTerminatingKeys := make([]string, 0, len(terminatingWorkers))
+				for wKey := range terminatingWorkers {
+					remainingTerminatingKeys = append(remainingTerminatingKeys, string(wKey))
+				}
+				sort.Strings(remainingTerminatingKeys)
+				for _, wKeyStr := range remainingTerminatingKeys {
+					wKey := workerKey(wKeyStr)
+					if _, exists := scq.workers[wKey]; exists {
+						continue
+					}
+					w := &worker{
+						workerKey:                wKey,
+						synchronizationSizeClass: scq.sizeClass,
+						lastInvocation:           &scq.rootInvocation,
+						listIndex:                -1,
+						stickinessStartingTimes:  make([]time.Time, len(pq.workerInvocationStickinessLimits)),
+					}
+					scq.workers[wKey] = w
+					scq.workersCreatedTotal.Inc()
+					scq.markWorkerTerminating(w)
+					scq.rootInvocation.idleWorkersCount++
+					scqForWorker := scq
+					removalTime := bq.now.Add(bq.configuration.WorkerWithNoSynchronizationsTimeout)
+					bq.cleanupQueue.add(&w.cleanupKey, removalTime, func() {
+						scqForWorker.removeStaleWorker(bq, wKey, removalTime)
+					})
 				}
 			}
 		}

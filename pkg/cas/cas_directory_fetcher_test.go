@@ -131,6 +131,85 @@ func TestCASDirectoryFetcherGetTreeRootDirectory(t *testing.T) {
 		require.NoError(t, err)
 		testutil.RequireEqualProto(t, exampleDirectory, directory)
 	})
+
+	t.Run("DrainsStreamOnSuccess", func(t *testing.T) {
+		// GetTreeRootDirectory must consume the Tree stream to EOF,
+		// even though the root directory is the first field. This is
+		// what forces the stream reader's digest verification to run
+		// for multi-chunk blobs; abandoning the stream early would
+		// return a digest-unverified Directory.
+		treeDigest := digest.MustNewDigest("example", remoteexecution.DigestFunction_MD5, "f5f634611dd11ccba54c7b9d9607c3c2", 100)
+		rootDirectory := &remoteexecution.Directory{
+			Files: []*remoteexecution.FileNode{
+				{
+					Name: "hello.txt",
+					Digest: &remoteexecution.Digest{
+						Hash:      "6f6e6ce3fa3aecc5e8275dbfe43a9790",
+						SizeBytes: 42,
+					},
+				},
+			},
+		}
+		childDirectory := &remoteexecution.Directory{
+			Files: []*remoteexecution.FileNode{
+				{
+					Name: "child.txt",
+					Digest: &remoteexecution.Digest{
+						Hash:      "8b1a9953c4611296a827abf8c47804d7",
+						SizeBytes: 5,
+					},
+				},
+			},
+		}
+		treeBytes, err := proto.Marshal(&remoteexecution.Tree{
+			Root:     rootDirectory,
+			Children: []*remoteexecution.Directory{childDirectory, childDirectory, childDirectory},
+		})
+		require.NoError(t, err)
+		tracker := &eofTrackingReader{r: bytes.NewReader(treeBytes)}
+		treeReader.EXPECT().ReadStream(ctx, treeDigest).Return(tracker, nil)
+
+		directory, err := directoryFetcher.GetTreeRootDirectory(ctx, treeDigest)
+		require.NoError(t, err)
+		testutil.RequireEqualProto(t, rootDirectory, directory)
+		require.True(t, tracker.sawEOF, "Tree stream must be drained to EOF so the stream reader's digest verification runs")
+	})
+
+	t.Run("MultipleRootDirectories", func(t *testing.T) {
+		// A Tree may contain at most one root directory. The visitor
+		// must not stop after the first root field; it must keep
+		// scanning so that a duplicate root is rejected.
+		treeDigest := digest.MustNewDigest("example", remoteexecution.DigestFunction_MD5, "f5f634611dd11ccba54c7b9d9607c3c2", 100)
+		firstRoot := &remoteexecution.Directory{
+			Files: []*remoteexecution.FileNode{{
+				Name: "first.txt",
+				Digest: &remoteexecution.Digest{
+					Hash:      "8b1a9953c4611296a827abf8c47804d7",
+					SizeBytes: 5,
+				},
+			}},
+		}
+		secondRoot := &remoteexecution.Directory{
+			Files: []*remoteexecution.FileNode{{
+				Name: "second.txt",
+				Digest: &remoteexecution.Digest{
+					Hash:      "5d41402abc4b2a76b9719d911017c592",
+					SizeBytes: 5,
+				},
+			}},
+		}
+		firstBytes, err := proto.Marshal(&remoteexecution.Tree{Root: firstRoot})
+		require.NoError(t, err)
+		secondBytes, err := proto.Marshal(&remoteexecution.Tree{Root: secondRoot})
+		require.NoError(t, err)
+		treeBytes := append(firstBytes, secondBytes...)
+		treeReader.EXPECT().ReadStream(ctx, treeDigest).Return(bytes.NewReader(treeBytes), nil)
+
+		_, err = directoryFetcher.GetTreeRootDirectory(ctx, treeDigest)
+		require.Error(t, err)
+		require.Equal(t, codes.InvalidArgument, status.Code(err))
+		require.Contains(t, status.Convert(err).Message(), "Tree contains multiple root directories")
+	})
 }
 
 func TestCASDirectoryFetcherGetTreeChildDirectory(t *testing.T) {
@@ -291,4 +370,21 @@ func TestCASDirectoryFetcherGetTreeChildDirectory(t *testing.T) {
 		)
 		testutil.RequireEqualStatus(t, status.Error(codes.InvalidArgument, "Requested child directory is not contained in the tree"), err)
 	})
+}
+
+// eofTrackingReader is an io.Reader that records whether the underlying
+// reader has been read to EOF. It is used to assert that consumers drain
+// their streams to completion, which is required for the stream reader's
+// digest verification to run.
+type eofTrackingReader struct {
+	r      io.Reader
+	sawEOF bool
+}
+
+func (r *eofTrackingReader) Read(p []byte) (int, error) {
+	n, err := r.r.Read(p)
+	if err == io.EOF {
+		r.sawEOF = true
+	}
+	return n, err
 }

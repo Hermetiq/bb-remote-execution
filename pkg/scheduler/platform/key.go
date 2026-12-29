@@ -1,13 +1,14 @@
 package platform
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 
 	remoteexecution "github.com/bazelbuild/remote-apis/build/bazel/remote/execution/v2"
 	"github.com/buildbarn/bb-remote-execution/pkg/proto/buildqueuestate"
 	"github.com/buildbarn/bb-storage/pkg/digest"
 	"github.com/buildbarn/bb-storage/pkg/util"
-	"github.com/golang/protobuf/jsonpb"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -43,18 +44,26 @@ func NewKey(instanceNamePrefix digest.InstanceName, platform *remoteexecution.Pl
 		}
 	}
 
-	// TODO: Switch to protojson.Marshal(). We don't want to use it
-	// right now, as that will cause Prometheus metrics labels to
-	// become non-deterministic. protojson.Marshal() injects random
-	// whitespace into its output.
-	marshaler := jsonpb.Marshaler{}
-	platformString, err := marshaler.MarshalToString(platform)
+	// protojson.Marshal() injects random whitespace into its output.
+	// Compact it so that the resulting string is deterministic for
+	// map keys, comparisons, and Prometheus metric labels.
+	platformJSON, err := protojson.Marshal(platform)
 	if err != nil {
 		return Key{}, util.StatusWrapWithCode(err, codes.InvalidArgument, "Failed to marshal platform message")
 	}
+	var compactedPlatformJSON bytes.Buffer
+	if err := json.Compact(&compactedPlatformJSON, platformJSON); err != nil {
+		return Key{}, util.StatusWrapWithCode(err, codes.InvalidArgument, "Failed to compact marshaled platform message")
+	}
+	// protojson.Marshal() leaves '&', '<' and '>' as is, whereas jsonpb
+	// and json.Marshal() escape them. Escape them as well, as this
+	// string ends up in Prometheus metric labels. Those are matched
+	// exactly by the queries that autoscale workers.
+	var platformString bytes.Buffer
+	json.HTMLEscape(&platformString, compactedPlatformJSON.Bytes())
 	return Key{
 		instanceNamePrefix: instanceNamePrefix,
-		platform:           platformString,
+		platform:           platformString.String(),
 	}, nil
 }
 
