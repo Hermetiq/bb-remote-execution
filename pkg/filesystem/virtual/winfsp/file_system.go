@@ -677,6 +677,7 @@ func (fs *FileSystem) createHandle(ctx context.Context, name string, createOptio
 		parent:     parent,
 		name:       component,
 		node:       node,
+		fileType:   attributes.GetFileType(),
 		shareMask:  shareMask,
 		winfspPath: name,
 	})
@@ -721,6 +722,7 @@ func (fs *FileSystem) Open(ref *ffi.FileSystemRef, name string, createOptions, g
 		toWinFSPFileInfo(&attributes, info)
 		return fs.openFiles.createHandle(openedNode{
 			node:       node,
+			fileType:   attributes.GetFileType(),
 			winfspPath: name,
 			detached:   true,
 		}), nil
@@ -991,7 +993,7 @@ func (fs *FileSystem) Read(ref *ffi.FileSystemRef, handle uintptr, buffer []byte
 		return 0, err
 	}
 
-	file, err := fs.openFiles.nodeForLeafHandle(handle)
+	file, err := fs.openFiles.regularFileForHandle(handle)
 	if err != nil {
 		return 0, err
 	}
@@ -1012,7 +1014,7 @@ func (fs *FileSystem) Write(ref *ffi.FileSystemRef, handle uintptr, buf []byte, 
 		return 0, err
 	}
 
-	file, err := fs.openFiles.nodeForLeafHandle(handle)
+	file, err := fs.openFiles.regularFileForHandle(handle)
 	if err != nil {
 		return 0, err
 	}

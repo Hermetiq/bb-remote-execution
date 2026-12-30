@@ -14,6 +14,9 @@ import (
 	"github.com/buildbarn/bb-storage/pkg/filesystem"
 	"github.com/buildbarn/bb-storage/pkg/filesystem/path"
 	"github.com/buildbarn/bb-storage/pkg/util"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // StringMatcher is a function type that has the same signature as
@@ -64,6 +67,28 @@ func newInMemorySubtree(fileAllocator FileAllocator, symlinkFactory SymlinkFacto
 		defaultAttributesSetter: defaultAttributesSetter,
 		namedAttributesFactory:  namedAttributesFactory,
 	}
+}
+
+// checkNamesUnique returns an error if two or more children have the
+// same name after normalization.
+func (s *inMemorySubtree) checkNamesUnique(children map[path.Component]InitialChild) error {
+	if s.filesystem.normalizer == CaseSensitiveComponentNormalizer {
+		// Names are already unique.
+		return nil
+	}
+	names := make(map[NormalizedComponent]string, len(children))
+	for name := range children {
+		normalizedName := s.filesystem.normalizer.Normalize(name)
+		name1 := name.String()
+		if name2, ok := names[normalizedName]; ok {
+			if name1 > name2 {
+				name1, name2 = name2, name1
+			}
+			return status.Errorf(codes.InvalidArgument, "Children %#v and %#v have the same name on this file system", name1, name2)
+		}
+		names[normalizedName] = name1
+	}
+	return nil
 }
 
 func (s *inMemorySubtree) createNewDirectory(initialContentsFetcher InitialContentsFetcher) *inMemoryPrepopulatedDirectory {
@@ -191,7 +216,7 @@ func (c *inMemoryDirectoryContents) isDeletable(hiddenFilesMatcher StringMatcher
 	return true
 }
 
-func (c *inMemoryDirectoryContents) createChildren(subtree *inMemorySubtree, children map[path.Component]InitialChild) error {
+func (c *inMemoryDirectoryContents) createChildren(subtree *inMemorySubtree, children map[path.Component]InitialChild) {
 	// Either sort or shuffle the children before inserting them
 	// into the directory. This either makes VirtualReadDir() behave
 	// deterministically, or not, based on preference.
@@ -201,34 +226,14 @@ func (c *inMemoryDirectoryContents) createChildren(subtree *inMemorySubtree, chi
 	}
 	subtree.filesystem.initialContentsSorter(namesList)
 
-	// Reject incoming children whose names normalize to the same
-	// value (e.g. case-variant names such as "Foo" and "foo" under a
-	// case-insensitive normalizer). Without this check, the second
-	// attach() would trigger mayAttach() returning EEXIST, which
-	// attach() treats as an unreachable invariant and panics on,
-	// crashing the entire worker process. The check is done in a
-	// separate pass prior to attaching anything, so that a collision
-	// leaves the directory contents untouched.
-	seen := make(map[NormalizedComponent]struct{}, len(children))
-	normalizedNames := make([]NormalizedComponent, len(namesList))
-	for i, name := range namesList {
+	for _, name := range namesList {
 		normalizedName := subtree.filesystem.normalizer.Normalize(name)
-		if _, ok := seen[normalizedName]; ok {
-			return syscall.EEXIST
-		}
-		seen[normalizedName] = struct{}{}
-		normalizedNames[i] = normalizedName
-	}
-
-	for i, name := range namesList {
-		normalizedName := normalizedNames[i]
 		if directory, leaf := children[name].GetPair(); directory != nil {
 			c.attachNewDirectory(subtree, name, normalizedName, directory)
 		} else {
 			c.attach(subtree, name, normalizedName, inMemoryDirectoryChild{}.FromLeaf(leaf))
 		}
 	}
-	return nil
 }
 
 func (c *inMemoryDirectoryContents) getEntryAtCookie(firstCookie uint64) *inMemoryDirectoryEntry {
@@ -324,12 +329,7 @@ func (i *inMemoryPrepopulatedDirectory) getContents() (*inMemoryDirectoryContent
 		if err != nil {
 			return nil, err
 		}
-		i.contents.initialize()
-		if err := i.contents.createChildren(i.subtree, children); err != nil {
-			// Release ownership of any fetched leaves that could
-			// not be attached, and leave initialContentsFetcher set
-			// so that subsequent accesses keep surfacing the error
-			// instead of silently exposing an empty directory.
+		if err := i.subtree.checkNamesUnique(children); err != nil {
 			for _, child := range children {
 				if _, leaf := child.GetPair(); leaf != nil {
 					leaf.Unlink()
@@ -338,6 +338,8 @@ func (i *inMemoryPrepopulatedDirectory) getContents() (*inMemoryDirectoryContent
 			return nil, err
 		}
 		i.initialContentsFetcher = nil
+		i.contents.initialize()
+		i.contents.createChildren(i.subtree, children)
 	}
 	return &i.contents, nil
 }
@@ -595,20 +597,9 @@ func (i *inMemoryPrepopulatedDirectory) CreateChildren(children map[path.Compone
 		return syscall.ENOENT
 	}
 
-	// Reject incoming children whose names normalize to the same
-	// value (e.g. case-variant names such as "Foo" and "foo" under a
-	// case-insensitive normalizer). This is checked prior to
-	// (potentially) detaching existing entries, so that a collision
-	// surfaces as a clean EEXIST without leaving the directory in a
-	// partially modified state.
-	seen := make(map[NormalizedComponent]struct{}, len(children))
-	for name := range children {
-		normalizedName := i.subtree.filesystem.normalizer.Normalize(name)
-		if _, ok := seen[normalizedName]; ok {
-			i.lock.Unlock()
-			return syscall.EEXIST
-		}
-		seen[normalizedName] = struct{}{}
+	if err := i.subtree.checkNamesUnique(children); err != nil {
+		i.lock.Unlock()
+		return err
 	}
 
 	// Remove entries that are about to be overwritten.
@@ -632,11 +623,7 @@ func (i *inMemoryPrepopulatedDirectory) CreateChildren(children map[path.Compone
 		}
 	}
 
-	if err := contents.createChildren(i.subtree, children); err != nil {
-		i.lock.Unlock()
-		i.postRemoveChildren(overwrittenEntries)
-		return err
-	}
+	contents.createChildren(i.subtree, children)
 	i.lock.Unlock()
 
 	i.postRemoveChildren(overwrittenEntries)

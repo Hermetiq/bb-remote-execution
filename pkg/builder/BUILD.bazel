@@ -121,6 +121,7 @@ go_test(
         "test_infrastructure_failure_detecting_build_executor_test.go",
         "timestamped_build_executor_test.go",
         "tracing_build_executor_test.go",
+        "virtual_build_directory_test.go",
         "worker_thread_test.go",
     ],
     deps = [

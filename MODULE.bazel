@@ -29,7 +29,7 @@ git_override(
 # conflicts with this override and breaks "bazel mod tidy".
 git_override(
     module_name = "com_github_buildbarn_bb_storage",
-    commit = "e22c7113364d69bf9c9728a30187177ba181d9bb",
+    commit = "e2aafa0ed16c551ebf51c4a6a07fbb3e925cf25d",
     patches = [
         "//:patches/com_github_buildbarn_bb_storage/verify-multichunk-reassembly.diff",
         "//:patches/com_github_buildbarn_bb_storage/cdc-drift-fallback.diff",
@@ -99,10 +99,6 @@ go_deps_dev = use_extension("@gazelle//:extensions.bzl", "go_deps", dev_dependen
 go_deps_dev.gazelle_override(
     build_file_generation = "on",
     path = "github.com/cncf/xds/go",
-)
-go_deps_dev.module_override(
-    patches = ["@com_github_buildbarn_bb_storage//:patches/com_github_grpc_ecosystem_go_grpc_prometheus/client-metrics-prevent-handled-twice.diff"],
-    path = "github.com/grpc-ecosystem/go-grpc-prometheus",
 )
 go_deps_dev.module_override(
     # Backport of https://github.com/hanwen/go-fuse/commit/2d50fff207d78c197869fa492eff3a79bc1d8408.
