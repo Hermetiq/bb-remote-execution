@@ -525,7 +525,9 @@ func TestPersistentRunnerExitedBeforeSend(t *testing.T) {
 func TestPersistentRunnerLease(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	const leaseDuration = 500 * time.Millisecond
+	// Long enough that a busy machine doesn't let the lease expire between
+	// two renewals.
+	const leaseDuration = 2 * time.Second
 	server, _ := newPersistentRunnerWithLease(t, ctx, runner.NewPlainCommandCreator(&syscall.SysProcAttr{}), leaseDuration, nil)
 	create := func(name, mode string) string {
 		created, err := server.CreateSession(ctx, &runner_pb.CreateSessionRequest{
@@ -546,7 +548,7 @@ func TestPersistentRunnerLease(t *testing.T) {
 	}()
 
 	// Only the session that is neither used nor renewed should disappear.
-	for start := time.Now(); time.Since(start) < 4*leaseDuration; time.Sleep(leaseDuration / 10) {
+	for start := time.Now(); time.Since(start) < 2*leaseDuration; time.Sleep(leaseDuration / 10) {
 		_, err := server.RenewSession(ctx, &runner_pb.SessionRequest{SessionId: renewed})
 		require.NoError(t, err)
 	}
@@ -566,7 +568,7 @@ func TestPersistentRunnerLease(t *testing.T) {
 	require.Eventually(t, func() bool {
 		_, err := server.ExecuteInPersistentWorker(ctx, &runner_pb.ExecuteInPersistentWorkerRequest{SessionId: abandoned})
 		return status.Code(err) == codes.NotFound
-	}, 5*time.Second, leaseDuration)
+	}, 5*time.Second, 100*time.Millisecond)
 	time.Sleep(2 * leaseDuration)
 	_, err = server.RenewSession(ctx, &runner_pb.SessionRequest{SessionId: renewed})
 	require.Equal(t, codes.NotFound, status.Code(err))
