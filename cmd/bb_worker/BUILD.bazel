@@ -1,5 +1,5 @@
 load("@com_github_buildbarn_bb_storage//tools:container.bzl", "container_push_official", "multiarch_go_image")
-load("@rules_go//go:def.bzl", "go_binary", "go_library")
+load("@rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
 
 go_library(
     name = "bb_worker_lib",
@@ -78,4 +78,49 @@ container_push_official(
     name = "bb_worker_container_push",
     component = "bb-worker",
     image = ":bb_worker_container",
+)
+
+go_test(
+    name = "bb_worker_test",
+    srcs = [
+        "main_test.go",
+    ] + select({
+        "@rules_go//go/platform:darwin": [
+            "persistent_workers_nfsv4_darwin_test.go",
+        ],
+        "@rules_go//go/platform:ios": [
+            "persistent_workers_nfsv4_darwin_test.go",
+        ],
+        "//conditions:default": [],
+    }),
+    embed = [":bb_worker_lib"],
+    deps = [
+        "//pkg/filesystem/virtual/configuration",
+        "//pkg/proto/configuration/bb_worker",
+        "@com_github_stretchr_testify//require",
+    ] + select({
+        "@rules_go//go/platform:darwin": [
+            "//pkg/filesystem/pool",
+            "//pkg/filesystem/virtual",
+            "//pkg/proto/configuration/filesystem/virtual",
+            "@com_github_buildbarn_bb_storage//pkg/blockdevice",
+            "@com_github_buildbarn_bb_storage//pkg/clock",
+            "@com_github_buildbarn_bb_storage//pkg/filesystem/path",
+            "@com_github_buildbarn_bb_storage//pkg/program",
+            "@com_github_buildbarn_bb_storage//pkg/util",
+            "@org_golang_google_protobuf//types/known/durationpb",
+        ],
+        "@rules_go//go/platform:ios": [
+            "//pkg/filesystem/pool",
+            "//pkg/filesystem/virtual",
+            "//pkg/proto/configuration/filesystem/virtual",
+            "@com_github_buildbarn_bb_storage//pkg/blockdevice",
+            "@com_github_buildbarn_bb_storage//pkg/clock",
+            "@com_github_buildbarn_bb_storage//pkg/filesystem/path",
+            "@com_github_buildbarn_bb_storage//pkg/program",
+            "@com_github_buildbarn_bb_storage//pkg/util",
+            "@org_golang_google_protobuf//types/known/durationpb",
+        ],
+        "//conditions:default": [],
+    }),
 )
