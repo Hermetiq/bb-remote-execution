@@ -190,6 +190,9 @@ func (r *localRunner) createCommand(ctx context.Context, request *runner.RunRequ
 		}
 	}
 	for name, value := range environmentVariables {
+		if strings.ContainsRune(name, '=') {
+			return nil, status.Errorf(codes.InvalidArgument, "Environment variable %#v has an invalid name", name)
+		}
 		cmd.Env = append(cmd.Env, name+"="+value)
 	}
 	return cmd, nil

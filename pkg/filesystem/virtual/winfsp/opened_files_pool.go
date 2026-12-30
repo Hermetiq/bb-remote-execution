@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/buildbarn/bb-remote-execution/pkg/filesystem/virtual"
+	"github.com/buildbarn/bb-storage/pkg/filesystem"
 	path "github.com/buildbarn/bb-storage/pkg/filesystem/path"
 
 	"golang.org/x/sys/windows"
@@ -36,6 +37,7 @@ type openedNode struct {
 	name      path.Component
 	parent    virtual.Directory
 	node      virtual.DirectoryChild
+	fileType  filesystem.FileType
 	shareMask virtual.ShareMask
 	// winfspPath is the path of the file, as known by WinFSP.
 	winfspPath string
@@ -159,6 +161,21 @@ func (ofp *openedNodesPool) nodeForLeafHandle(handle uintptr) (virtual.Leaf, err
 	_, leaf := child.GetPair()
 	if leaf == nil {
 		return nil, windows.STATUS_FILE_IS_A_DIRECTORY
+	}
+	return leaf, nil
+}
+
+func (ofp *openedNodesPool) regularFileForHandle(handle uintptr) (virtual.Leaf, error) {
+	openNode, err := ofp.trackedNodeForHandle(handle)
+	if err != nil {
+		return nil, err
+	}
+	_, leaf := openNode.node.GetPair()
+	if leaf == nil {
+		return nil, windows.STATUS_FILE_IS_A_DIRECTORY
+	}
+	if openNode.fileType != filesystem.FileTypeRegularFile {
+		return nil, windows.STATUS_ACCESS_DENIED
 	}
 	return leaf, nil
 }
